@@ -1,0 +1,493 @@
+'use client'
+
+import { useMemo, useState, type ReactNode } from 'react'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
+import {
+  tableFeatures,
+  useTable,
+  createSortedRowModel,
+  rowSortingFeature,
+  sortFn_alphanumeric,
+} from '@tanstack/react-table'
+import Link from 'next/link'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import { Check, CircleAlert, CircleDashed, FileSearch } from 'lucide-react'
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { ApiError, describeError } from '@/lib/api/errors'
+import { useApiAction } from '@/lib/api/hooks'
+import type { WorkSureApi } from '@/lib/api/contract'
+import { downloadCsv } from '@/lib/csv'
+
+export const human = (value: string) =>
+  value.replace(/_/g, ' ').replace(/^./, (s) => s.toUpperCase())
+export function Status({ value }: { value?: string | null }) {
+  if (!value) return <>—</>
+  const good = [
+    'verified',
+    'approved',
+    'active',
+    'on_time',
+    'confirmed',
+    'operational',
+    'checked_out',
+  ].includes(value)
+  const warn = [
+    'late',
+    'pending_review',
+    'pending',
+    'missed_checkout',
+    'missing_checkout',
+    'awaiting_confirmation',
+    'not_checked_in',
+  ].includes(value)
+  const bad = ['absent', 'rejected', 'suspended', 'outage'].includes(value)
+  const Icon = good ? Check : warn || bad ? CircleAlert : CircleDashed
+  return (
+    <span className={`status ${good ? 'good' : bad ? 'bad' : warn ? 'warn' : ''}`}>
+      <Icon size={13} />
+      {human(value)}
+    </span>
+  )
+}
+export function Heading({
+  title,
+  note,
+  children,
+}: {
+  title: string
+  note?: string
+  children?: ReactNode
+}) {
+  return (
+    <header className="page-heading">
+      <div>
+        <h1>{title}</h1>
+        {note && <p>{note}</p>}
+      </div>
+      {children}
+    </header>
+  )
+}
+export function Panel({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="panel">
+      <h2>{title}</h2>
+      {children}
+    </section>
+  )
+}
+export function Metrics({ items }: { items: [string, string | number][] }) {
+  return (
+    <dl className="metrics">
+      {items.map(([name, value]) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+export function Empty({ children }: { children: ReactNode }) {
+  return (
+    <div className="empty">
+      <FileSearch aria-hidden="true" size={21} />
+      {children}
+    </div>
+  )
+}
+type Query = { data: unknown; error?: unknown; mutate: () => Promise<unknown> }
+export function Wait({ queries }: { queries: Query[] }) {
+  const failed = queries.find((q) => q.error)
+  if (failed) {
+    const { title, description, code } = describeError(failed.error)
+    return (
+      <div className="notice" role="alert">
+        <strong>{title}</strong>
+        <p>{description}</p>
+        {code === 'unauthenticated' ? (
+          <Link href="/sign-in">Sign in</Link>
+        ) : (
+          <button className="btn outline" onClick={() => void failed.mutate()}>
+            Try again
+          </button>
+        )}
+      </div>
+    )
+  }
+  return (
+    <div role="status" className="loading">
+      Loading records…
+    </div>
+  )
+}
+export const waiting = (...queries: Query[]) => queries.some((q) => q.data === undefined || q.error)
+export function Filter({
+  label,
+  value,
+  set,
+  options,
+  all,
+}: {
+  label: string
+  value: string
+  set: (v: string) => void
+  options: [string, string][]
+  all?: string
+}) {
+  return (
+    <label className="field">
+      {label}
+      <select value={value} onChange={(e) => set(e.target.value)}>
+        {all && <option value="">{all}</option>}
+        {options.map(([id, name]) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+type ModalProps = {
+  label: string
+  title?: string
+  children: (close: () => void) => ReactNode
+}
+
+function ModalFrame({
+  label,
+  title = label,
+  children,
+  open,
+  setOpen,
+}: ModalProps & {
+  open: boolean
+  setOpen: (open: boolean) => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger className="btn outline">{label}</DialogTrigger>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+        <DialogTitle>{title}</DialogTitle>
+        {open && children(() => setOpen(false))}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function Modal(props: ModalProps) {
+  const [open, setOpen] = useState(false)
+  return <ModalFrame {...props} open={open} setOpen={setOpen} />
+}
+
+/** The page button and the command palette open the same form, even on a direct link. */
+export function TaskModal({ action, ...props }: ModalProps & { action: string }) {
+  const params = useSearchParams()
+  const path = usePathname()
+  const router = useRouter()
+  function setOpen(open: boolean) {
+    const next = new URLSearchParams(params.toString())
+    if (open) next.set('action', action)
+    else next.delete('action')
+    router.replace(next.size ? `${path}?${next}` : path, { scroll: false })
+  }
+  return <ModalFrame {...props} open={params.get('action') === action} setOpen={setOpen} />
+}
+export type FieldSpec = {
+  name: string
+  label: string
+  type?: string
+  value?: string | number
+  options?: [string, string][]
+  optional?: boolean
+  min?: number | string
+  max?: number | string
+  step?: number | string
+  pattern?: string
+  hint?: string
+  group?: string
+}
+export type Values = Record<string, string>
+type Submit = (api: WorkSureApi, values: Values) => Promise<unknown>
+export function Form({
+  fields,
+  submit,
+  done,
+  refresh = [],
+  button = 'Save changes',
+  success,
+  validate,
+}: {
+  fields: FieldSpec[]
+  submit: Submit
+  done?: () => void
+  refresh?: string[]
+  button?: string
+  success?: string
+  validate?: (values: Values) => string | undefined
+}) {
+  const { run, pending } = useApiAction()
+  const [error, setError] = useState('')
+  const { register, handleSubmit } = useForm<Record<string, string | boolean>>()
+  const groups = new Map<string, FieldSpec[]>()
+  for (const field of fields) {
+    const group = field.group || ''
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group)!.push(field)
+  }
+  function fieldControl(f: FieldSpec) {
+    const inputProps = register(f.name)
+    return (
+      <label className={f.type === 'checkbox' ? 'check' : 'field'} key={f.name}>
+        {f.type === 'checkbox' ? (
+          <>
+            <input type="checkbox" {...inputProps} defaultChecked={f.value === 'on'} />
+            {f.label}
+          </>
+        ) : (
+          <>
+            {f.label}
+            {f.optional && ' (optional)'}
+            {f.options ? (
+              <select {...inputProps} required={!f.optional} defaultValue={f.value}>
+                {f.options.map(([value, text]) => (
+                  <option key={value} value={value}>
+                    {text}
+                  </option>
+                ))}
+              </select>
+            ) : f.type === 'textarea' ? (
+              <textarea {...inputProps} required={!f.optional} defaultValue={f.value} />
+            ) : (
+              <input
+                {...inputProps}
+                type={f.type || 'text'}
+                defaultValue={f.value}
+                required={!f.optional}
+                min={f.min}
+                max={f.max}
+                step={f.step}
+                pattern={f.pattern}
+                minLength={f.type === 'password' ? Number(f.min || 1) : undefined}
+              />
+            )}
+          </>
+        )}
+        {f.hint && <small>{f.hint}</small>}
+      </label>
+    )
+  }
+  return (
+    <form
+      className="form"
+      onSubmit={handleSubmit(async (raw) => {
+        if (pending) return
+        const values: Values = Object.fromEntries(
+          Object.entries(raw).map(([key, value]) => [
+            key,
+            typeof value === 'boolean' ? (value ? 'on' : '') : String(value ?? ''),
+          ]),
+        )
+        for (const f of fields)
+          if (f.type !== 'password') values[f.name] = values[f.name]?.trim() || ''
+        const issue = fields.find((f) => f.type !== 'checkbox' && !f.optional && !values[f.name])
+        const email = fields.find(
+          (f) =>
+            f.type === 'email' && values[f.name] && !z.email().safeParse(values[f.name]).success,
+        )
+        const message = issue
+          ? `Enter ${issue.label.toLowerCase()}.`
+          : email
+            ? `Check ${email.label.toLowerCase()}.`
+            : validate?.(values)
+        setError(message || '')
+        if (message) return
+        const result = await run((api) => submit(api, values), {
+          invalidate: refresh,
+          success,
+          onError: (err) =>
+            setError(
+              err instanceof ApiError && err.fields
+                ? Object.values(err.fields).join(' ')
+                : describeError(err).description,
+            ),
+        })
+        if (result.ok) done?.()
+      })}
+    >
+      {Array.from(groups, ([name, group]) =>
+        name ? (
+          <fieldset className="form-group" key={name}>
+            <legend>{name}</legend>
+            <div className="group-fields">{group.map(fieldControl)}</div>
+          </fieldset>
+        ) : (
+          group.map(fieldControl)
+        ),
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <button disabled={pending} className="btn primary">
+        {pending ? 'Please wait…' : button}
+      </button>
+    </form>
+  )
+}
+export function Action({
+  label,
+  submit,
+  refresh,
+  confirm,
+}: {
+  label: string
+  submit: (api: WorkSureApi) => Promise<unknown>
+  refresh: string[]
+  confirm?: string
+}) {
+  const { run, pending } = useApiAction()
+  const act = () => run(submit, { invalidate: refresh })
+  if (confirm)
+    return (
+      <Modal label={label}>
+        {(close) => (
+          <>
+            <p>{confirm}</p>
+            <button
+              className="btn primary"
+              disabled={pending}
+              onClick={async () => {
+                if ((await act()).ok) close()
+              }}
+            >
+              {label}
+            </button>
+          </>
+        )}
+      </Modal>
+    )
+  return (
+    <button className="btn outline" disabled={pending} onClick={act}>
+      {label}
+    </button>
+  )
+}
+
+export type Cell = string | number | { text: string; view: ReactNode }
+export const cellText = (cell: Cell) => (typeof cell === 'object' ? cell.text : String(cell))
+export const badge = (s: string | null): Cell => ({
+  text: s ? human(s) : '—',
+  view: <Status value={s} />,
+})
+const features = tableFeatures({
+  rowSortingFeature,
+  sortedRowModel: createSortedRowModel(),
+  sortFns: { alphanumeric: sortFn_alphanumeric },
+})
+export function Grid({
+  headers,
+  rows,
+  exportName,
+  empty = 'No matching records.',
+  pageSize = 12,
+}: {
+  headers: string[]
+  rows: Cell[][]
+  exportName?: string
+  empty?: string
+  pageSize?: number
+}) {
+  const [page, setPage] = useState(0)
+  const [order, setOrder] = useState({ index: -1, dir: 1 })
+  const last = Math.max(0, Math.ceil(rows.length / pageSize) - 1)
+  const current = Math.min(page, last)
+  const columns = useMemo(
+    () =>
+      headers.map((header, i) => ({
+        id: String(i),
+        header,
+        accessorFn: (r: Cell[]) => cellText(r[i]),
+        sortFn: 'alphanumeric' as const,
+      })),
+    [headers],
+  )
+  const table = useTable({
+    features,
+    columns,
+    data: rows,
+    state: { sorting: order.index < 0 ? [] : [{ id: String(order.index), desc: order.dir < 0 }] },
+  })
+  const sorted = table.getRowModel().rows.map((r) => r.original)
+  if (!rows.length) return <Empty>{empty}</Empty>
+  return (
+    <>
+      <div className="table-scroll" tabIndex={0} aria-label="Scrollable records">
+        <table>
+          <thead>
+            <tr>
+              {headers.map((h, i) => (
+                <th
+                  key={h}
+                  aria-sort={
+                    order.index !== i ? 'none' : order.dir === 1 ? 'ascending' : 'descending'
+                  }
+                >
+                  <button
+                    onClick={() => {
+                      setPage(0)
+                      setOrder({ index: i, dir: order.index === i ? -order.dir : 1 })
+                    }}
+                  >
+                    {h} {order.index === i && (order.dir === 1 ? '↑' : '↓')}
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.slice(current * pageSize, (current + 1) * pageSize).map((r, i) => (
+              <tr key={i}>
+                {r.map((c, j) => (
+                  <td key={j}>{typeof c === 'object' ? c.view : c}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="row grid-foot">
+        <small>
+          {current * pageSize + 1}–{Math.min((current + 1) * pageSize, rows.length)} of{' '}
+          {rows.length}
+        </small>
+        {last > 0 && (
+          <>
+            <button disabled={current === 0} onClick={() => setPage(current - 1)}>
+              Previous
+            </button>
+            <button disabled={current === last} onClick={() => setPage(current + 1)}>
+              Next
+            </button>
+          </>
+        )}
+        {exportName && (
+          <button
+            onClick={() =>
+              downloadCsv(
+                exportName,
+                headers,
+                sorted.map((r) => r.map(cellText)),
+              )
+            }
+          >
+            Export CSV ↓
+          </button>
+        )}
+      </div>
+    </>
+  )
+}

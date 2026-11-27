@@ -1,0 +1,301 @@
+import { test, expect, type Page } from '@playwright/test'
+import { workspaceNav, platformNav } from '../lib/navigation'
+import { resolveDay } from '../lib/attendance/logic'
+import { checkProximity } from '../lib/geo'
+import { createStore, SAMPLE_EMPLOYEE_ID } from '../lib/dev-fixtures/seed'
+import { toCsv } from '../lib/csv'
+
+async function role(page: Page, name: string) {
+  await page.goto('/preview')
+  await page.getByRole('button', { name: new RegExp(`^${name}`) }).click()
+  await expect(page).not.toHaveURL(/\/preview$/)
+}
+const base = '/workspace/chitsime-hardware'
+async function openSectionLink(page: Page, group: string, label: string) {
+  const nav = page.getByRole('navigation', { name: 'Sections' })
+  const link = nav.getByRole('link', { name: label, exact: true })
+  if (!(await link.isVisible())) await nav.locator('summary').filter({ hasText: group }).click()
+  await link.click()
+}
+async function noOverflow(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+}
+
+test('grace period, overnight absence, GPS quality and export escaping', () => {
+  const store = createStore(new Date('2026-11-26T12:00:00Z'))
+  const employee = store.employees.find((e) => e.id === SAMPLE_EMPLOYEE_ID)!
+  const schedule = { ...store.schedules[2], startTime: '22:00', endTime: '06:00', graceMinutes: 10 }
+  const status = (at: string) =>
+    resolveDay({
+      employee,
+      schedule,
+      date: '2026-11-26',
+      now: new Date(at),
+      timezone: 'Africa/Blantyre',
+      workplace: null,
+      record: null,
+    })?.status
+  expect(status('2026-11-26T20:10:00Z')).toBe('not_due')
+  expect(status('2026-11-27T03:59:00Z')).toBe('not_checked_in')
+  expect(status('2026-11-27T04:01:00Z')).toBe('absent')
+  const w = store.workplaces[0]
+  expect(checkProximity({ ...w, accuracyMeters: Infinity }, w, 100).ok).toBe(false)
+  expect(checkProximity({ ...w, accuracyMeters: 2 }, w, 100).ok).toBe(true)
+  expect(toCsv(['Name'], [['=1+1']])).toBe("Name\r\n'=1+1")
+})
+
+test('public and account entry points at all target widths', async ({ page }) => {
+  await page.goto('/')
+  for (const width of [360, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Know who')
+    await noOverflow(page)
+  }
+  await page.getByRole('link', { name: 'Start your free trial' }).click()
+  await expect(page.getByRole('heading', { name: 'Create your organisation' })).toBeVisible()
+  for (const route of [
+    '/pricing',
+    '/sign-in',
+    '/activate',
+    '/invitation',
+    '/forgot-password',
+    '/reset-password',
+  ]) {
+    await page.goto(route)
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  }
+})
+
+test('owner navigation, filters, tenant switch and resumable setup', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await role(page, 'Organisation owner')
+  await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
+  for (const [group, url, label] of workspaceNav) {
+    await openSectionLink(page, group, label)
+    await expect(page).toHaveURL(new RegExp(`${base}/${url}$`))
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    await noOverflow(page)
+  }
+  await page.getByLabel('Switch organisation').selectOption('mzati-pharmacy')
+  await page.getByRole('link', { name: 'Resume setup' }).click()
+  await page.getByLabel('Workplace name').fill('Shop entrance')
+  await page.getByLabel('Street address').fill('Main Street')
+  await page.getByLabel('Latitude', { exact: true }).fill('-13.98')
+  await page.getByLabel('Longitude', { exact: true }).fill('33.77')
+  await page.getByRole('button', { name: 'Create workplace and codes' }).click()
+  await page.getByRole('button', { name: 'Continue setup' }).click()
+  await page.reload()
+  await expect(page.getByLabel('Schedule name')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('the landing tour plays inline with timed captions and a readable transcript', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.goto('/')
+  const film = page.locator('video')
+  await expect(film).toHaveAccessibleName('A shift with WorkSure')
+  await film.evaluate(async (video: HTMLVideoElement) => {
+    video.muted = true
+    video.textTracks[0].mode = 'showing'
+    await video.play()
+  })
+  await expect
+    .poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime))
+    .toBeGreaterThan(0.2)
+  expect(await film.evaluate((video: HTMLVideoElement) => video.duration)).toBeGreaterThan(60)
+  await expect
+    .poll(() => film.evaluate((video: HTMLVideoElement) => video.textTracks[0].cues?.length || 0))
+    .toBeGreaterThan(5)
+  await page.getByText('Read the video transcript').click()
+  await expect(page.getByText(/In the back office, the owner compares/)).toBeVisible()
+  await noOverflow(page)
+})
+
+test('command shortcuts respect role, support keyboard selection, and open the actual task', async ({
+  page,
+}) => {
+  await role(page, 'Employee')
+  const widget = page.getByRole('button', { name: 'Search and quick actions' })
+  const search = page.getByRole('combobox', { name: 'Search quick actions' })
+  await expect(widget).toContainText('⌘ K')
+  await page.keyboard.press('Meta+k')
+  await expect(search).toBeFocused()
+  await search.fill('invite')
+  await expect(page.getByText('No matching actions.', { exact: false })).toBeVisible()
+  await search.press('Escape')
+  await expect(widget).toBeFocused()
+  await page.keyboard.press('Control+k')
+  await expect(search).toBeFocused()
+  await search.press('ArrowDown')
+  await search.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Request correction' })).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(page.getByRole('dialog', { name: 'Quick actions' })).not.toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(/\/employee\/history$/)
+})
+
+test('owner creates an invited employee and exports attendance', async ({ page }) => {
+  await role(page, 'Organisation owner')
+  await page.goto(`${base}/employees`)
+  await page.getByRole('button', { name: 'Add employee' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('group', { name: 'Identity and contact' })).toBeVisible()
+  await expect(dialog.getByRole('group', { name: 'Assignment and access' })).toBeVisible()
+  await dialog.getByLabel('Full name').fill('Test Employee')
+  await dialog.getByLabel('Email address').fill('employee@example.test')
+  await dialog.getByLabel('Employee ID').fill('QA-204')
+  await dialog.getByLabel('Position').fill('Shop assistant')
+  await dialog.getByRole('button', { name: 'Create invitation' }).click()
+  await expect(dialog).not.toBeVisible()
+  await page.getByRole('button', { name: 'Search and quick actions' }).click()
+  const search = page.getByRole('combobox', { name: 'Search quick actions' })
+  await search.fill('QA-204')
+  await search.press('Enter')
+  await expect(page.getByRole('group', { name: 'Applied search' })).toContainText('QA-204')
+  await page.getByRole('link', { name: 'Test Employee' }).click()
+  await expect(page.getByRole('heading', { name: 'Test Employee' })).toBeVisible()
+  await page.goto(`${base}/attendance/records`)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export CSV' }).click()
+  expect((await download).suggestedFilename()).toBe('attendance.csv')
+})
+
+test('supervisor scope and responsive navigation', async ({ page }) => {
+  await role(page, 'Supervisor')
+  await expect(page.getByRole('heading', { name: 'Supervisor overview' })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Workplace', exact: true })).not.toContainText(
+    'Area 3 Shop',
+  )
+  for (const width of [360, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 800 })
+    await noOverflow(page)
+  }
+  await page.setViewportSize({ width: 390, height: 800 })
+  await page.getByRole('button', { name: 'Open navigation' }).click()
+  await page.getByRole('dialog').getByRole('link', { name: 'Employees', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Employees', exact: true })).toBeVisible()
+  await page.goto(`${base}/subscription`)
+  await expect(page.getByRole('heading', { name: 'Access is restricted' })).toBeVisible()
+  await page.goto('/platform/organisations')
+  await expect(page.getByRole('heading', { name: 'Access is restricted' })).toBeVisible()
+})
+
+test('employee PIN checks distance before recording both shift events', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 0, longitude: 0, accuracy: 10 })
+  await page.setViewportSize({ width: 360, height: 800 })
+  await role(page, 'Employee')
+  await page.getByRole('link', { name: 'Clock in', exact: true }).click()
+  await page.getByRole('button', { name: 'Enter PIN' }).click()
+  await page.getByLabel('Workplace PIN').fill('48213')
+  await page.getByRole('button', { name: 'Check in with PIN' }).click()
+  await expect(page.getByRole('main').getByRole('alert')).toContainText(
+    'outside the workplace boundary',
+  )
+  await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 10 })
+  await page.getByRole('button', { name: 'Check in with PIN' }).click()
+  await expect(page.getByRole('heading', { name: 'Check-in recorded' })).toBeVisible()
+  await page.getByRole('link', { name: 'Back to home' }).click()
+  await page.getByRole('link', { name: 'Clock out', exact: true }).click()
+  await page.getByRole('button', { name: 'Enter PIN' }).click()
+  await page.getByLabel('Workplace PIN').fill('48213')
+  await page.getByRole('button', { name: 'Check out with PIN' }).click()
+  await expect(page.getByRole('heading', { name: 'Check-out recorded' })).toBeVisible()
+  for (const name of ['History', 'Schedule', 'Profile']) {
+    await page
+      .getByRole('navigation', { name: 'Employee navigation' })
+      .getByRole('link', { name, exact: true })
+      .click()
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    await noOverflow(page)
+  }
+})
+
+test('offline attempt stays pending; employee submits and owner reviews', async ({
+  page,
+  context,
+}) => {
+  await role(page, 'Employee')
+  await page.getByRole('link', { name: 'Clock in', exact: true }).click()
+  await page.getByRole('button', { name: 'Enter PIN' }).click()
+  await page.getByLabel('Workplace PIN').fill('48213')
+  await context.setOffline(true)
+  await page.getByRole('button', { name: 'Check in with PIN' }).click()
+  await expect(page.getByText('Attendance pending review submission')).toBeVisible()
+  await context.setOffline(false)
+  await page.getByRole('button', { name: 'Send for review' }).click()
+  await expect(page.getByText('Attendance pending review submission')).not.toBeVisible()
+  await role(page, 'Organisation owner')
+  await page.goto(`${base}/attendance/corrections`)
+  const request = page.locator('.request').filter({ hasText: 'Offline check-in captured' })
+  await request.locator('summary').click()
+  await request.getByRole('button', { name: 'Review request' }).click()
+  await page.getByRole('combobox', { name: 'Decision', exact: true }).selectOption('approved')
+  await page.getByRole('button', { name: 'Record decision' }).click()
+  await expect(request.locator('summary')).toContainText('Approved')
+})
+
+test('platform navigation and manual billing review', async ({ page }) => {
+  await role(page, 'Platform administrator')
+  await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible()
+  for (const [group, url, label] of platformNav) {
+    await openSectionLink(page, group, label)
+    await expect(page).toHaveURL(new RegExp(`/platform/${url}$`))
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  }
+  await page.goto('/platform/subscriptions')
+  const row = page.getByRole('row').filter({ hasText: 'NBM-TRF-2291847' })
+  await row.getByRole('button', { name: 'Confirm payment' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm payment' }).click()
+  await expect(row).toContainText('Confirmed')
+  await page.goto(`${base}/attendance/records`)
+  await expect(page.getByRole('heading', { name: 'Access is restricted' })).toBeVisible()
+})
+
+test('printed workplace QR decodes through the camera interface', async ({ page, context }) => {
+  await role(page, 'Organisation owner')
+  await page.goto(`${base}/workplaces/wp_area3`)
+  const poster = page.getByRole('img', { name: 'Workplace QR code for Area 3 Shop' })
+  await expect(poster).toBeVisible()
+  const image = await poster.getAttribute('src')
+  expect(image).toMatch(/^data:image\/png/)
+  // Use a real QR image as a deterministic camera frame; no physical camera
+  // or real employee location is required on the build machine.
+  await context.addInitScript(
+    ({ image }) => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: async () => {
+          const canvas = document.createElement('canvas')
+          canvas.width = canvas.height = 480
+          const frame = new Image()
+          frame.src = image
+          await frame.decode()
+          const stream = canvas.captureStream(5)
+          const paint = () => canvas.getContext('2d')!.drawImage(frame, 0, 0, 480, 480)
+          paint()
+          const timer = setInterval(() => {
+            if (stream.active) paint()
+            else clearInterval(timer)
+          }, 150)
+          return stream
+        },
+      })
+    },
+    { image: image! },
+  )
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 5 })
+  await role(page, 'Employee')
+  await page.getByRole('link', { name: 'Clock in', exact: true }).click()
+  await page.getByRole('button', { name: 'Open camera' }).click()
+  await expect(page.getByRole('heading', { name: 'Check-in recorded' })).toBeVisible()
+})

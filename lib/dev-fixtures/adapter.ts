@@ -1,0 +1,741 @@
+/**
+ * Development only. An in-memory implementation of the API contract that
+ * applies the same rules the real server must (tenant isolation, role scope,
+ * location checks, server timestamps) so every state can be exercised
+ * without a backend. Account services are deliberately not simulated.
+ */
+import { isOvernight, resolveDay } from '@/lib/attendance/logic'
+import type { WorkSureApi } from '@/lib/api/contract'
+import { ApiError } from '@/lib/api/errors'
+import { DEFAULT_PLANS } from '@/lib/config/plans'
+import type {
+  AttendanceEvent,
+  AttendanceRecord,
+  Employee,
+  ISODate,
+  Membership,
+  OrgRole,
+  Session,
+  Subscription,
+  Workplace,
+} from '@/lib/domain/types'
+import { checkProximity } from '@/lib/geo'
+import { addDays, addMinutes, localDate, toInstant } from '@/lib/time'
+
+import { getPersona, setPersona } from './persona'
+import { createStore, NEW_ORG, ORG, SAMPLE_EMPLOYEE_ID, SAMPLE_SUPERVISOR_ID, type Store } from './seed'
+
+const ACCOUNT_SERVICE_OFFLINE =
+  'Accounts are not connected in this preview. Use a sample role on the sign-in page instead.'
+const PIN_ATTEMPT_LIMIT = 5
+const PIN_WINDOW_MINUTES = 10
+
+const copy = <T>(value: T): T => (value === undefined ? value : structuredClone(value))
+
+function randomDigits(length: number) {
+  const values = crypto.getRandomValues(new Uint32Array(length))
+  return Array.from(values, (value) => value % 10).join('')
+}
+
+function randomToken(length = 22) {
+  const alphabet = 'abcdefghijkmnpqrstuvwxyz23456789'
+  const values = crypto.getRandomValues(new Uint32Array(length))
+  return Array.from(values, (value) => alphabet[value % alphabet.length]).join('')
+}
+
+export function createSampleApi(): WorkSureApi {
+  // A tab-scoped preview survives reloads during setup. Never used by the HTTP adapter.
+  const key = `worksure.sample.v1:${localDate(new Date(), 'Africa/Blantyre')}`
+  let store: Store = createStore()
+  try {
+    const saved = sessionStorage.getItem(key)
+    if(saved) store = JSON.parse(saved)
+  } catch { /* Storage may be disabled. The preview still works in memory. */ }
+  const nextId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`
+  const failedPins: number[] = []
+
+  /* ── Who is asking ──────────────────────────────────────────────── */
+
+  function session(): Session | null {
+    const persona = getPersona()
+    if (!persona) return null
+    const membership = (organisationId: string, role: OrgRole, extra: Partial<Membership> = {}) => {
+      const organisation = store.organisations.find((item) => item.id === organisationId)!
+      return {
+        organisationId,
+        organisationSlug: organisation.slug,
+        organisationName: organisation.name,
+        role,
+        ...extra,
+      }
+    }
+    const memberships: Record<typeof persona, Membership[]> = {
+      owner: [membership(ORG, 'owner'), membership(NEW_ORG, 'owner')],
+      supervisor: [
+        membership(ORG, 'supervisor', {
+          employeeId: SAMPLE_SUPERVISOR_ID,
+          workplaceIds: store.employees.find((item) => item.id === SAMPLE_SUPERVISOR_ID)!
+            .supervisedWorkplaceIds,
+        }),
+      ],
+      employee: [membership(ORG, 'employee', { employeeId: SAMPLE_EMPLOYEE_ID })],
+      platform: [],
+    }
+    return {
+      user: store.users[persona],
+      platformAdmin: persona === 'platform',
+      memberships: memberships[persona],
+    }
+  }
+
+  function access(slug: string, roles: OrgRole[] = ['owner', 'supervisor']) {
+    const current = session()
+    if (!current) throw new ApiError('unauthenticated')
+    const membership = current.memberships.find((item) => item.organisationSlug === slug)
+    if (!membership || !roles.includes(membership.role)) throw new ApiError('forbidden')
+    const organisation = store.organisations.find((item) => item.id === membership.organisationId)!
+    const scope = membership.role === 'supervisor' ? new Set(membership.workplaceIds ?? []) : null
+    const inScope = (workplaceId: string | null | undefined) =>
+      !scope || (workplaceId !== null && workplaceId !== undefined && scope.has(workplaceId))
+    return { organisation, membership, user: current.user, inScope }
+  }
+
+  const ownerOnly = (slug: string) => access(slug, ['owner'])
+
+  function platform() {
+    const current = session()
+    if (!current) throw new ApiError('unauthenticated')
+    if (!current.platformAdmin) throw new ApiError('forbidden')
+    return current
+  }
+
+  function me() {
+    const current = session()
+    if (!current) throw new ApiError('unauthenticated')
+    const membership = current.memberships.find((item) => item.employeeId)
+    if (!membership) throw new ApiError('forbidden')
+    const organisation = store.organisations.find((item) => item.id === membership.organisationId)!
+    const employee = store.employees.find((item) => item.id === membership.employeeId)!
+    if(employee.status !== 'active') throw new ApiError('forbidden')
+    return { organisation, employee, user: current.user }
+  }
+
+  /* ── Lookups ────────────────────────────────────────────────────── */
+
+  const employeesOf = (organisationId: string) =>
+    store.employees.filter((item) => item.organisationId === organisationId)
+  const workplacesOf = (organisationId: string) =>
+    store.workplaces.filter((item) => item.organisationId === organisationId)
+
+  function find<T extends { id: string; organisationId?: string }>(
+    list: T[],
+    id: string,
+    organisationId?: string,
+  ): T {
+    const item = list.find(
+      (entry) => entry.id === id && (!organisationId || entry.organisationId === organisationId),
+    )
+    if (!item) throw new ApiError('not_found')
+    return item
+  }
+
+  function subscriptionOf(organisationId: string): Subscription {
+    const base = store.subscriptions.find((item) => item.organisationId === organisationId)!
+    return {
+      ...base,
+      activeEmployees: employeesOf(organisationId).filter((item) => item.status !== 'deactivated')
+        .length,
+    }
+  }
+
+  function assertUniqueEmployee(organisationId: string, input: { email: string; employeeCode: string }, exceptId?: string) {
+    const others = employeesOf(organisationId).filter((item) => item.id !== exceptId)
+    const fields: Record<string, string> = {}
+    if (others.some((item) => item.email.toLowerCase() === input.email.toLowerCase())) {
+      fields.email = 'Another employee already uses this email address.'
+    }
+    if (others.some((item) => item.employeeCode.toLowerCase() === input.employeeCode.toLowerCase())) {
+      fields.employeeCode = 'Another employee already has this ID.'
+    }
+    if (Object.keys(fields).length) throw new ApiError('validation', undefined, fields)
+  }
+
+  function recordFor(employeeId: string, date: ISODate) {
+    return store.attendance.find((item) => item.employeeId === employeeId && item.date === date)
+  }
+
+  function newRecord(employee: Employee, date: ISODate): AttendanceRecord {
+    const schedule = store.schedules.find((item) => item.id === employee.scheduleId)
+    if (!schedule || !employee.workplaceId) {
+      throw new ApiError('conflict', 'This employee has no workplace or schedule assigned yet.')
+    }
+    const record: AttendanceRecord = {
+      id: nextId('att'),
+      organisationId: employee.organisationId,
+      employeeId: employee.id,
+      workplaceId: employee.workplaceId,
+      date,
+      scheduledStart: schedule.startTime,
+      scheduledEnd: schedule.endTime,
+      graceMinutes: schedule.flexible ? 24 * 60 : schedule.graceMinutes,
+      breakMinutes: schedule.breakMinutes,
+    }
+    store.attendance.push(record)
+    return record
+  }
+
+  const notImplemented = async (): Promise<never> => {
+    throw new ApiError('not_available', ACCOUNT_SERVICE_OFFLINE)
+  }
+
+  const api: WorkSureApi = {
+    /* ── Session and account ──────────────────────────────────────── */
+
+    getSession: async () => copy(session()),
+    signIn: notImplemented,
+    signOut: async () => setPersona(null),
+    registerOrganisation: notImplemented,
+    requestPasswordReset: notImplemented,
+    resetPassword: notImplemented,
+    activateAccount: notImplemented,
+    getInvitation: notImplemented,
+    acceptInvitation: notImplemented,
+    updateProfile: async (input) => {
+      const persona = getPersona()
+      if (!persona) throw new ApiError('unauthenticated')
+      Object.assign(store.users[persona], input)
+      const employeeId = session()?.memberships[0]?.employeeId
+      if(employeeId) Object.assign(find(store.employees,employeeId),input)
+      return copy(store.users[persona])
+    },
+    listPlans: async () => copy(DEFAULT_PLANS),
+
+    /* ── Organisation ─────────────────────────────────────────────── */
+
+    getOrganisation: async (slug) => copy(access(slug).organisation),
+    updateOrganisation: async (slug, patch) => {
+      const { organisation } = ownerOnly(slug)
+      const { settings, ...rest } = patch
+      Object.assign(organisation, rest)
+      if (settings) Object.assign(organisation.settings, settings)
+      return copy(organisation)
+    },
+    setOnboardingStep: async (slug, step) => {
+      const { organisation } = ownerOnly(slug)
+      organisation.onboardingStep = step
+      return copy(organisation)
+    },
+
+    /* ── Employees ────────────────────────────────────────────────── */
+
+    listEmployees: async (slug) => {
+      const { organisation, inScope } = access(slug)
+      return copy(employeesOf(organisation.id).filter((item) => inScope(item.workplaceId)))
+    },
+    createEmployee: async (slug, input) => {
+      const { organisation } = ownerOnly(slug)
+      assertUniqueEmployee(organisation.id, input)
+      const now = new Date().toISOString()
+      const employee: Employee = {
+        ...input,
+        id: nextId('emp'),
+        organisationId: organisation.id,
+        supervisedWorkplaceIds: input.role === 'supervisor' && input.workplaceId ? [input.workplaceId] : [],
+        status: 'invited',
+        createdAt: now,
+        invitedAt: now,
+      }
+      store.employees.push(employee)
+      return copy(employee)
+    },
+    updateEmployee: async (slug, id, input) => {
+      const { organisation } = ownerOnly(slug)
+      const employee = find(store.employees, id, organisation.id)
+      assertUniqueEmployee(organisation.id, input, id)
+      Object.assign(employee, input, {
+        supervisedWorkplaceIds: input.role === 'supervisor' && input.workplaceId ? [input.workplaceId] : [],
+      })
+      return copy(employee)
+    },
+    setEmployeeActive: async (slug, id, active) => {
+      const { organisation } = ownerOnly(slug)
+      const employee = find(store.employees, id, organisation.id)
+      employee.status = active ? 'active' : 'deactivated'
+      employee.deactivatedAt = active ? undefined : new Date().toISOString()
+      return copy(employee)
+    },
+    resendInvitation: async (slug, id) => {
+      const { organisation } = ownerOnly(slug)
+      find(store.employees, id, organisation.id).invitedAt = new Date().toISOString()
+    },
+
+    /* ── Workplaces ───────────────────────────────────────────────── */
+
+    listWorkplaces: async (slug) => {
+      const { organisation, membership, inScope } = access(slug)
+      return copy(workplacesOf(organisation.id).filter((item) => inScope(item.id))).map((item) =>
+        membership.role === 'owner' ? item : { ...item, credentials: null },
+      )
+    },
+    createWorkplace: async (slug, input) => {
+      const { organisation } = ownerOnly(slug)
+      const now = new Date().toISOString()
+      const workplace: Workplace = {
+        status: 'active',
+        ...input,
+        id: nextId('wp'),
+        organisationId: organisation.id,
+        createdAt: now,
+        credentials: {
+          qrToken: randomToken(),
+          pin: randomDigits(organisation.settings.pinLength),
+          updatedAt: now,
+        },
+      }
+      store.workplaces.push(workplace)
+      return copy(workplace)
+    },
+    updateWorkplace: async (slug, id, input) => {
+      const { organisation } = ownerOnly(slug)
+      return copy(Object.assign(find(store.workplaces, id, organisation.id), input))
+    },
+    regenerateWorkplaceCredential: async (slug, id, credential) => {
+      const { organisation } = ownerOnly(slug)
+      const workplace = find(store.workplaces, id, organisation.id)
+      const current = workplace.credentials!
+      workplace.credentials = {
+        qrToken: credential === 'qr' ? randomToken() : current.qrToken,
+        pin: credential === 'pin' ? randomDigits(organisation.settings.pinLength) : current.pin,
+        updatedAt: new Date().toISOString(),
+      }
+      return copy(workplace)
+    },
+
+    /* ── Schedules ────────────────────────────────────────────────── */
+
+    listSchedules: async (slug) => {
+      const { organisation, membership, inScope } = access(slug)
+      const assigned = new Set(employeesOf(organisation.id).filter(e => inScope(e.workplaceId)).map(e => e.scheduleId))
+      return copy(store.schedules.filter((item) => item.organisationId === organisation.id && (membership.role === 'owner' || assigned.has(item.id))))
+    },
+    createSchedule: async (slug, input) => {
+      const { organisation } = ownerOnly(slug)
+      const schedule = { ...input, id: nextId('sch'), organisationId: organisation.id }
+      store.schedules.push(schedule)
+      return copy(schedule)
+    },
+    updateSchedule: async (slug, id, input) => {
+      const { organisation } = ownerOnly(slug)
+      return copy(Object.assign(find(store.schedules, id, organisation.id), input))
+    },
+    deleteSchedule: async (slug, id) => {
+      const { organisation } = ownerOnly(slug)
+      find(store.schedules, id, organisation.id)
+      if (employeesOf(organisation.id).some((item) => item.scheduleId === id && item.status !== 'deactivated')) {
+        throw new ApiError('conflict', 'Move the assigned employees to another schedule before deleting this one.')
+      }
+      store.schedules = store.schedules.filter((item) => item.id !== id)
+    },
+
+    /* ── Attendance ───────────────────────────────────────────────── */
+
+    listAttendance: async (slug, range) => {
+      const { organisation, inScope } = access(slug)
+      return copy(
+        store.attendance.filter(
+          (item) =>
+            item.organisationId === organisation.id &&
+            item.date >= range.from &&
+            item.date <= range.to &&
+            inScope(item.workplaceId),
+        ),
+      )
+    },
+    listAttendanceAttempts: async (slug, range) => {
+      const { organisation, inScope } = access(slug)
+      return copy(
+        store.attempts.filter((item) => {
+          const date = localDate(item.at, organisation.timezone)
+          return (
+            item.organisationId === organisation.id &&
+            date >= range.from &&
+            date <= range.to &&
+            inScope(item.workplaceId)
+          )
+        }),
+      )
+    },
+    listCorrections: async (slug) => {
+      const { organisation, inScope } = access(slug)
+      const visible = new Set(
+        employeesOf(organisation.id)
+          .filter((item) => inScope(item.workplaceId))
+          .map((item) => item.id),
+      )
+      return copy(
+        store.corrections
+          .filter((item) => item.organisationId === organisation.id && visible.has(item.employeeId))
+          .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
+      )
+    },
+    reviewCorrection: async (slug, id, review) => {
+      const { organisation, user, inScope } = access(slug)
+      const request = find(store.corrections, id, organisation.id)
+      const employee = find(store.employees, request.employeeId, organisation.id)
+      if (!inScope(employee.workplaceId)) throw new ApiError('forbidden')
+      if (request.status !== 'pending') throw new ApiError('conflict')
+
+      const now = new Date().toISOString()
+      if (review.decision === 'approved') {
+        const record = recordFor(employee.id, request.date) ?? newRecord(employee, request.date)
+        // The values first recorded are preserved; a correction never overwrites history.
+        record.original ??= {
+          checkInAt: record.checkIn?.at ?? null,
+          checkOutAt: record.checkOut?.at ?? null,
+        }
+        const corrected = (date: ISODate, time: string): AttendanceEvent => ({
+          at: toInstant(date, time, organisation.timezone).toISOString(),
+          method: 'correction',
+          verification: 'corrected',
+          correctionId: request.id,
+        })
+        if (request.proposedCheckIn) record.checkIn = corrected(request.date, request.proposedCheckIn)
+        if (request.proposedCheckOut) {
+          const nextDay =
+            isOvernight(record.scheduledStart, record.scheduledEnd) &&
+            request.proposedCheckOut < record.scheduledStart
+          record.checkOut = corrected(
+            nextDay ? addDays(request.date, 1) : request.date,
+            request.proposedCheckOut,
+          )
+        }
+      }
+      request.status = review.decision
+      request.history.push({
+        at: now,
+        actorName: user.fullName,
+        action: review.decision,
+        note: review.note?.trim() || undefined,
+      })
+      return copy(request)
+    },
+
+    /* ── Notifications ────────────────────────────────────────────── */
+
+    listNotifications: async (slug) => {
+      const { organisation, membership, inScope } = access(slug)
+      return copy(
+        store.notifications.filter(
+          (item) =>
+            item.organisationId === organisation.id &&
+            (membership.role === 'owner' || (item.kind !== 'subscription' && inScope(item.workplaceId))),
+        ),
+      )
+    },
+    markNotificationsRead: async (slug, ids) => {
+      const { organisation, membership, inScope } = access(slug)
+      const now = new Date().toISOString()
+      for (const item of store.notifications) {
+        if (item.organisationId !== organisation.id || item.readAt) continue
+        if (membership.role === 'supervisor' && (item.kind === 'subscription' || !inScope(item.workplaceId))) continue
+        if (ids === 'all' || ids.includes(item.id)) item.readAt = now
+      }
+    },
+
+    /* ── Subscription ─────────────────────────────────────────────── */
+
+    getSubscription: async (slug) => subscriptionOf(ownerOnly(slug).organisation.id),
+    listPayments: async (slug) => {
+      const { organisation } = ownerOnly(slug)
+      return copy(store.payments.filter((item) => item.organisationId === organisation.id))
+    },
+    submitPayment: async (slug, input) => {
+      const { organisation } = ownerOnly(slug)
+      const plan = DEFAULT_PLANS.find((item) => item.id === input.planId)
+      if (!plan || plan.monthlyPrice === null) throw new ApiError('validation')
+      const payment = {
+        id: nextId('pay'),
+        organisationId: organisation.id,
+        organisationName: organisation.name,
+        planId: plan.id,
+        amount: plan.monthlyPrice,
+        method: input.method,
+        reference: input.reference.trim(),
+        status: 'awaiting_confirmation' as const,
+        submittedAt: new Date().toISOString(),
+        reviewedAt: null,
+      }
+      store.payments.unshift(payment)
+      return copy(payment)
+    },
+
+    /* ── Employee self-service ────────────────────────────────────── */
+
+    getMyWorkContext: async () => {
+      const { organisation, employee } = me()
+      const workplace = store.workplaces.find((item) => item.id === employee.workplaceId)
+      return copy({
+        organisation: {
+          id: organisation.id,
+          slug: organisation.slug,
+          name: organisation.name,
+          timezone: organisation.timezone,
+          pinLength: organisation.settings.pinLength,
+          allowPinEntry: organisation.settings.allowPinEntry,
+        },
+        employee,
+        // Employees never receive workplace credentials.
+        workplace: workplace
+          ? {
+              id: workplace.id,
+              name: workplace.name,
+              address: workplace.address,
+              latitude: workplace.latitude,
+              longitude: workplace.longitude,
+              radiusMeters: workplace.radiusMeters,
+              geofenceEnabled: workplace.geofenceEnabled,
+            }
+          : null,
+        schedule: store.schedules.find((item) => item.id === employee.scheduleId) ?? null,
+      })
+    },
+    listMyAttendance: async (range) => {
+      const { employee } = me()
+      return copy(
+        store.attendance.filter(
+          (item) => item.employeeId === employee.id && item.date >= range.from && item.date <= range.to,
+        ),
+      )
+    },
+    submitAttendance: async (input) => {
+      const { organisation, employee } = me()
+      const now = new Date()
+      const timezone = organisation.timezone
+      const candidates = workplacesOf(organisation.id).filter((item) => item.status === 'active')
+
+      const reject = (reason: 'outside_boundary' | 'low_accuracy' | 'invalid_qr' | 'invalid_pin' | 'workplace_not_assigned', workplaceId: string | null, extra: { distanceMeters?: number; radiusMeters?: number } = {}) => {
+        store.attempts.push({
+          id: nextId('try'),
+          organisationId: organisation.id,
+          employeeId: employee.id,
+          workplaceId,
+          at: now.toISOString(),
+          action: input.action,
+          reason,
+          distanceMeters: extra.distanceMeters,
+        })
+        return { ok: false as const, code: reason, ...extra }
+      }
+
+      let workplace: Workplace | undefined
+      if (input.method === 'pin') {
+        const windowStart = now.getTime() - PIN_WINDOW_MINUTES * 60_000
+        const recentFailures = failedPins.filter((time) => time > windowStart)
+        if (recentFailures.length >= PIN_ATTEMPT_LIMIT) return { ok: false, code: 'rate_limited' }
+        workplace = organisation.settings.allowPinEntry
+          ? candidates.find((item) => item.credentials?.pin === input.credential)
+          : undefined
+        if (!workplace) {
+          failedPins.push(now.getTime())
+          return reject('invalid_pin', null)
+        }
+      } else {
+        workplace = candidates.find((item) => item.credentials?.qrToken === input.credential)
+        if (!workplace) return reject('invalid_qr', null)
+      }
+      if (workplace.id !== employee.workplaceId) return reject('workplace_not_assigned', workplace.id)
+
+      const proximity = checkProximity(input.position, workplace, organisation.settings.minGpsAccuracyMeters)
+      if (!proximity.ok) {
+        return reject(proximity.reason, workplace.id, {
+          distanceMeters: Math.round(proximity.distanceMeters),
+          radiusMeters: workplace.radiusMeters,
+        })
+      }
+
+      const today = localDate(now, timezone)
+      const yesterday = recordFor(employee.id, addDays(today, -1))
+      // An overnight shift that started yesterday is still the open record.
+      const open =
+        yesterday?.checkIn && !yesterday.checkOut && isOvernight(yesterday.scheduledStart, yesterday.scheduledEnd)
+          ? yesterday
+          : recordFor(employee.id, today)
+
+      if (input.action === 'check_in' && open?.checkIn) {
+        return { ok: false, code: open.checkOut ? 'already_complete' : 'duplicate_check_in', record: copy(open) }
+      }
+      if (input.action === 'check_out') {
+        if (!open?.checkIn) return { ok: false, code: 'no_open_check_in' }
+        if (open.checkOut) return { ok: false, code: 'already_complete', record: copy(open) }
+      }
+
+      // Server time is authoritative. Offline captures keep the device time and wait for review.
+      const event: AttendanceEvent = {
+        at: input.capturedOffline ? input.deviceTime : now.toISOString(),
+        deviceAt: input.deviceTime,
+        method: input.method,
+        verification: input.capturedOffline ? 'pending_review' : 'verified',
+        distanceMeters: Math.round(proximity.distanceMeters),
+        accuracyMeters: Math.round(input.position.accuracyMeters),
+      }
+      const record = open ?? newRecord(employee, today)
+      if (input.action === 'check_in') record.checkIn = event
+      else record.checkOut = event
+
+      const schedule = store.schedules.find((item) => item.id === employee.scheduleId) ?? null
+      const resolved = resolveDay({
+        date: record.date,
+        now: addMinutes(now, 1),
+        timezone,
+        employee,
+        schedule,
+        workplace,
+        record,
+      })
+      return {
+        ok: true,
+        action: input.action,
+        record: copy(record),
+        workplaceName: workplace.name,
+        status: resolved?.status ?? 'on_time',
+      }
+    },
+    listMyCorrections: async () => {
+      const { employee } = me()
+      return copy(
+        store.corrections
+          .filter((item) => item.employeeId === employee.id)
+          .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
+      )
+    },
+    createCorrection: async (input) => {
+      const { organisation, employee, user } = me()
+      if (store.corrections.some((item) => item.employeeId === employee.id && item.date === input.date && item.status === 'pending')) {
+        throw new ApiError('conflict', 'You already have a request waiting for review for this date.')
+      }
+      const record = recordFor(employee.id, input.date)
+      const now = new Date().toISOString()
+      const request = {
+        ...input,
+        id: nextId('cor'),
+        organisationId: organisation.id,
+        employeeId: employee.id,
+        status: 'pending' as const,
+        submittedAt: now,
+        originalCheckInAt: record?.checkIn?.at ?? null,
+        originalCheckOutAt: record?.checkOut?.at ?? null,
+        history: [{ at: now, actorName: user.fullName, action: 'submitted' as const }],
+      }
+      store.corrections.push(request)
+      store.notifications.unshift({
+        id: nextId('ntf'),
+        organisationId: organisation.id,
+        kind: 'correction_request',
+        title: `${employee.fullName} asked for a correction`,
+        body: input.reason,
+        createdAt: now,
+        readAt: null,
+        target: 'attendance/corrections',
+        workplaceId: employee.workplaceId ?? undefined,
+      })
+      return copy(request)
+    },
+
+    /* ── Platform administration ──────────────────────────────────── */
+
+    listTenants: async () => {
+      platform()
+      return copy(store.tenants.map(t=>{
+        const org=store.organisations.find(o=>o.id===t.id)
+        return org ? {...t,name:org.name,employeeCount:subscriptionOf(t.id).activeEmployees} : t
+      }))
+    },
+    updateTenant: async (id, patch) => {
+      platform()
+      const tenant = find(store.tenants, id)
+      Object.assign(tenant, patch)
+      const subscription = store.subscriptions.find((item) => item.organisationId === id)
+      if (subscription) {
+        if (patch.planId) subscription.planId = patch.planId
+        if (patch.trialEndsAt) subscription.trialEndsAt = patch.trialEndsAt
+        if (patch.status) {
+          subscription.status = patch.status === 'trial' ? 'trialing' : patch.status
+        }
+      }
+      return copy(tenant)
+    },
+    listAllPayments: async () => {
+      platform()
+      return copy(store.payments)
+    },
+    reviewPayment: async (id, decision) => {
+      platform()
+      const payment = find(store.payments, id)
+      if (payment.status !== 'awaiting_confirmation') throw new ApiError('conflict')
+      const now = new Date()
+      payment.status = decision
+      payment.reviewedAt = now.toISOString()
+      if (decision === 'confirmed') {
+        const periodEnd = addMinutes(now, 30 * 24 * 60).toISOString()
+        const tenant = store.tenants.find((item) => item.id === payment.organisationId)
+        if (tenant) Object.assign(tenant, { status: 'active', planId: payment.planId, trialEndsAt: null })
+        const subscription = store.subscriptions.find((item) => item.organisationId === payment.organisationId)
+        if (subscription) {
+          Object.assign(subscription, { status: 'active', planId: payment.planId, trialEndsAt: null, currentPeriodEnd: periodEnd })
+        }
+      }
+      return copy(payment)
+    },
+    listSupportTickets: async () => {
+      platform()
+      return copy(store.tickets)
+    },
+    updateSupportTicket: async (id, status) => {
+      platform()
+      return copy(Object.assign(find(store.tickets, id), { status, updatedAt: new Date().toISOString() }))
+    },
+    listSupportAccess: async () => {
+      platform()
+      return copy(store.accessGrants)
+    },
+    requestSupportAccess: async (input) => {
+      const { user } = platform()
+      const tenant = find(store.tenants, input.organisationId)
+      const now = new Date()
+      const grant = {
+        id: nextId('acc'),
+        organisationId: tenant.id,
+        organisationName: tenant.name,
+        grantedTo: user.fullName,
+        reason: input.reason.trim(),
+        grantedAt: now.toISOString(),
+        expiresAt: addMinutes(now, input.hours * 60).toISOString(),
+      }
+      store.accessGrants.unshift(grant)
+      return copy(grant)
+    },
+    getPlatformHealth: async () => {
+      platform()
+      return {
+        checkedAt: new Date().toISOString(),
+        services: [
+          { id: 'attendance', name: 'Attendance recording', state: 'operational' },
+          { id: 'accounts', name: 'Sign-in and accounts', state: 'operational' },
+          { id: 'notifications', name: 'Notifications', state: 'operational' },
+          { id: 'exports', name: 'Reports and exports', state: 'operational' },
+        ],
+      }
+    },
+  }
+  return new Proxy(api,{
+    get(target,method:keyof WorkSureApi){
+      const fn=target[method]
+      if(typeof fn!=='function'||method.startsWith('get')||method.startsWith('list')) return fn
+      return async (...args:unknown[])=>{
+        const result=await Reflect.apply(fn,target,args)
+        try {sessionStorage.setItem(key,JSON.stringify(store))} catch { /* Memory-only preview. */ }
+        return result
+      }
+    }
+  })
+}

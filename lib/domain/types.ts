@@ -1,0 +1,461 @@
+export type ID = string
+/** Calendar date in the organisation's timezone, `YYYY-MM-DD`. */
+export type ISODate = string
+/** Instant in UTC, ISO 8601. */
+export type ISODateTime = string
+/** Wall-clock time in the organisation's timezone, `HH:mm`. */
+export type TimeOfDay = string
+
+/* ── Identity and tenancy ─────────────────────────────────────────────── */
+
+export type OrgRole = 'owner' | 'supervisor' | 'employee'
+
+export interface User {
+  id: ID
+  fullName: string
+  email: string
+  phone?: string
+}
+
+export interface Membership {
+  organisationId: ID
+  organisationSlug: string
+  organisationName: string
+  role: OrgRole
+  /** Present when the member also clocks attendance. */
+  employeeId?: ID
+  /** Supervisors only: the workplaces they are allowed to see. */
+  workplaceIds?: ID[]
+}
+
+export interface Session {
+  user: User
+  platformAdmin: boolean
+  memberships: Membership[]
+}
+
+export type OnboardingStep =
+  | 'organisation'
+  | 'workplace'
+  | 'hours'
+  | 'employees'
+  | 'qr'
+  | 'done'
+
+export interface OrganisationSettings {
+  pinLength: number
+  allowPinEntry: boolean
+  /** Readings less precise than this are rejected and the employee is asked to retry. */
+  minGpsAccuracyMeters: number
+  notifyLateArrivals: boolean
+  notifyMissedCheckouts: boolean
+  notifyCorrectionRequests: boolean
+  dailySummaryEmail: boolean
+}
+
+export interface Organisation {
+  id: ID
+  slug: string
+  name: string
+  industry?: string
+  timezone: string
+  country: string
+  contactEmail: string
+  contactPhone?: string
+  createdAt: ISODateTime
+  onboardingStep: OnboardingStep
+  settings: OrganisationSettings
+}
+
+/* ── Workforce ────────────────────────────────────────────────────────── */
+
+export interface WorkplaceCredentials {
+  qrToken: string
+  pin: string
+  updatedAt: ISODateTime
+}
+
+export interface WorkplaceSummary {
+  id: ID
+  name: string
+  address: string
+  latitude: number
+  longitude: number
+  radiusMeters: number
+  geofenceEnabled: boolean
+}
+
+export interface Workplace extends WorkplaceSummary {
+  organisationId: ID
+  status: 'active' | 'inactive'
+  createdAt: ISODateTime
+  /** Only returned to organisation owners. */
+  credentials: WorkplaceCredentials | null
+}
+
+/** 0 = Sunday … 6 = Saturday. */
+export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6
+
+export interface Schedule {
+  id: ID
+  organisationId: ID
+  name: string
+  days: Weekday[]
+  startTime: TimeOfDay
+  /** An end time at or before the start time means the shift ends the next day. */
+  endTime: TimeOfDay
+  graceMinutes: number
+  breakMinutes: number
+  /** Flexible schedules record presence without judging lateness. */
+  flexible: boolean
+}
+
+export type EmployeeStatus = 'active' | 'invited' | 'deactivated'
+export type EmployeeRole = 'employee' | 'supervisor'
+
+export interface Employee {
+  id: ID
+  organisationId: ID
+  fullName: string
+  email: string
+  phone?: string
+  employeeCode: string
+  position: string
+  workplaceId: ID | null
+  scheduleId: ID | null
+  role: EmployeeRole
+  supervisedWorkplaceIds: ID[]
+  status: EmployeeStatus
+  createdAt: ISODateTime
+  invitedAt?: ISODateTime
+  deactivatedAt?: ISODateTime
+}
+
+/* ── Attendance ───────────────────────────────────────────────────────── */
+
+export type AttendanceMethod = 'qr' | 'pin'
+
+export type VerificationStatus =
+  /** Identity, workplace, location and server time all confirmed. */
+  | 'verified'
+  /** Captured on the device while offline; waiting for a reviewer. */
+  | 'pending_review'
+  /** Value entered through an approved correction request. */
+  | 'corrected'
+
+export interface AttendanceEvent {
+  /** Server-confirmed time. For `pending_review` events this is the device-reported time. */
+  at: ISODateTime
+  deviceAt?: ISODateTime
+  method: AttendanceMethod | 'correction'
+  verification: VerificationStatus
+  distanceMeters?: number
+  accuracyMeters?: number
+  correctionId?: ID
+}
+
+export interface AttendanceRecord {
+  id: ID
+  organisationId: ID
+  employeeId: ID
+  workplaceId: ID
+  /** The date the shift started on. */
+  date: ISODate
+  scheduledStart: TimeOfDay
+  scheduledEnd: TimeOfDay
+  graceMinutes: number
+  breakMinutes: number
+  checkIn?: AttendanceEvent
+  checkOut?: AttendanceEvent
+  /** What was recorded before a correction was approved. Never overwritten. */
+  original?: {
+    checkInAt: ISODateTime | null
+    checkOutAt: ISODateTime | null
+  }
+}
+
+/** Where the employee stands against their expected start time. */
+export type AttendanceStatus =
+  | 'on_time'
+  | 'late'
+  /** Start time plus grace period has not passed yet. */
+  | 'not_due'
+  /** Overdue, but the shift is still running. */
+  | 'not_checked_in'
+  /** The shift ended without a check-in. */
+  | 'absent'
+
+export type Presence = 'working' | 'checked_out' | 'missing_checkout' | 'none'
+
+export type AttemptFailure =
+  | 'outside_boundary'
+  | 'low_accuracy'
+  | 'invalid_qr'
+  | 'invalid_pin'
+  | 'workplace_not_assigned'
+
+/** A rejected attendance attempt, kept so owners can follow up. */
+export interface AttendanceAttempt {
+  id: ID
+  organisationId: ID
+  employeeId: ID
+  workplaceId: ID | null
+  at: ISODateTime
+  action: AttendanceAction
+  reason: AttemptFailure
+  distanceMeters?: number
+}
+
+export type AttendanceAction = 'check_in' | 'check_out'
+
+export interface DevicePosition {
+  latitude: number
+  longitude: number
+  accuracyMeters: number
+}
+
+export interface AttendanceSubmission {
+  action: AttendanceAction
+  method: AttendanceMethod
+  /** QR token or workplace PIN. */
+  credential: string
+  position: DevicePosition
+  deviceTime: ISODateTime
+  /** True when the attempt was stored on the device and sent later. */
+  capturedOffline?: boolean
+}
+
+export type AttendanceFailureCode =
+  | AttemptFailure
+  | 'duplicate_check_in'
+  | 'no_open_check_in'
+  | 'already_complete'
+  | 'rate_limited'
+
+export type AttendanceResult =
+  | {
+      ok: true
+      action: AttendanceAction
+      record: AttendanceRecord
+      workplaceName: string
+      status: AttendanceStatus
+    }
+  | {
+      ok: false
+      code: AttendanceFailureCode
+      distanceMeters?: number
+      radiusMeters?: number
+      record?: AttendanceRecord
+    }
+
+/* ── Corrections ──────────────────────────────────────────────────────── */
+
+export type CorrectionType =
+  | 'missed_check_in'
+  | 'missed_check_out'
+  | 'connection_failed'
+  | 'location_unverified'
+  | 'incorrect_record'
+
+export type CorrectionStatus = 'pending' | 'approved' | 'rejected'
+
+export interface CorrectionEvent {
+  at: ISODateTime
+  actorName: string
+  action: 'submitted' | 'approved' | 'rejected'
+  note?: string
+}
+
+export interface CorrectionRequest {
+  id: ID
+  organisationId: ID
+  employeeId: ID
+  date: ISODate
+  type: CorrectionType
+  proposedCheckIn?: TimeOfDay
+  proposedCheckOut?: TimeOfDay
+  reason: string
+  supportingInfo?: string
+  status: CorrectionStatus
+  submittedAt: ISODateTime
+  /** Snapshot of the record at the time of the request. */
+  originalCheckInAt: ISODateTime | null
+  originalCheckOutAt: ISODateTime | null
+  history: CorrectionEvent[]
+}
+
+export interface CorrectionInput {
+  date: ISODate
+  type: CorrectionType
+  proposedCheckIn?: TimeOfDay
+  proposedCheckOut?: TimeOfDay
+  reason: string
+  supportingInfo?: string
+}
+
+/* ── Notifications ────────────────────────────────────────────────────── */
+
+export type NotificationKind =
+  | 'late_arrival'
+  | 'missed_checkout'
+  | 'correction_request'
+  | 'unverified_attempt'
+  | 'subscription'
+
+export interface AppNotification {
+  id: ID
+  organisationId: ID
+  kind: NotificationKind
+  title: string
+  body: string
+  createdAt: ISODateTime
+  readAt: ISODateTime | null
+  /** Path inside the organisation workspace, e.g. `attendance/corrections`. */
+  target?: string
+  /** Set when the notification concerns one workplace, so supervisors only see their own. */
+  workplaceId?: ID
+}
+
+/* ── Subscription ─────────────────────────────────────────────────────── */
+
+export type PlanId = 'micro' | 'starter' | 'growth' | 'business' | 'enterprise'
+
+export interface Plan {
+  id: PlanId
+  name: string
+  minEmployees: number
+  maxEmployees: number | null
+  /** Malawi kwacha per month. `null` means priced on request. */
+  monthlyPrice: number | null
+}
+
+export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'suspended' | 'cancelled'
+
+export interface Subscription {
+  organisationId: ID
+  planId: PlanId
+  status: SubscriptionStatus
+  trialEndsAt: ISODateTime | null
+  currentPeriodEnd: ISODateTime | null
+  activeEmployees: number
+}
+
+export type PaymentMethod = 'bank_transfer' | 'mobile_money_manual'
+export type PaymentStatus = 'awaiting_confirmation' | 'confirmed' | 'rejected'
+
+export interface Payment {
+  id: ID
+  organisationId: ID
+  organisationName: string
+  planId: PlanId
+  amount: number
+  method: PaymentMethod
+  reference: string
+  status: PaymentStatus
+  submittedAt: ISODateTime
+  reviewedAt: ISODateTime | null
+}
+
+/* ── Employee self-service ────────────────────────────────────────────── */
+
+export interface MyWorkContext {
+  organisation: Pick<Organisation, 'id' | 'slug' | 'name' | 'timezone'> & {
+    pinLength: number
+    allowPinEntry: boolean
+  }
+  employee: Employee
+  workplace: WorkplaceSummary | null
+  schedule: Schedule | null
+}
+
+/* ── Platform administration ──────────────────────────────────────────── */
+
+export type TenantStatus = 'trial' | 'active' | 'suspended' | 'cancelled'
+
+export interface Tenant {
+  id: ID
+  slug: string
+  name: string
+  contactEmail: string
+  registeredAt: ISODateTime
+  planId: PlanId
+  employeeCount: number
+  status: TenantStatus
+  trialEndsAt: ISODateTime | null
+}
+
+export type TicketStatus = 'open' | 'in_progress' | 'resolved'
+
+export interface SupportTicket {
+  id: ID
+  organisationId: ID
+  organisationName: string
+  requesterName: string
+  subject: string
+  summary: string
+  status: TicketStatus
+  createdAt: ISODateTime
+  updatedAt: ISODateTime
+}
+
+/** Time-limited, reasoned access to a tenant's records for support. */
+export interface SupportAccessGrant {
+  id: ID
+  organisationId: ID
+  organisationName: string
+  grantedTo: string
+  reason: string
+  grantedAt: ISODateTime
+  expiresAt: ISODateTime
+}
+
+export type ServiceState = 'operational' | 'degraded' | 'outage'
+
+export interface PlatformHealth {
+  checkedAt: ISODateTime
+  services: { id: string; name: string; state: ServiceState; note?: string }[]
+}
+
+/* ── Inputs ───────────────────────────────────────────────────────────── */
+
+export interface EmployeeInput {
+  fullName: string
+  email: string
+  phone?: string
+  employeeCode: string
+  position: string
+  workplaceId: ID | null
+  scheduleId: ID | null
+  role: EmployeeRole
+}
+
+export interface WorkplaceInput {
+  name: string
+  address: string
+  latitude: number
+  longitude: number
+  radiusMeters: number
+  geofenceEnabled: boolean
+  status?: 'active' | 'inactive'
+}
+
+export type ScheduleInput = Omit<Schedule, 'id' | 'organisationId'>
+
+export type OrganisationPatch = Partial<
+  Pick<Organisation, 'name' | 'industry' | 'contactEmail' | 'contactPhone' | 'timezone'>
+> & { settings?: Partial<OrganisationSettings> }
+
+export interface RegistrationInput {
+  organisationName: string
+  fullName: string
+  email: string
+  phone?: string
+  password: string
+}
+
+export interface Invitation {
+  organisationName: string
+  email: string
+  fullName: string
+  role: OrgRole
+}
