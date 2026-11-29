@@ -26,13 +26,13 @@ export class ApiError extends Error {
 
 const COPY: Record<ApiErrorCode, { title: string; description: string }> = {
   not_configured: {
-    title: 'WorkSure is not connected yet',
+    title: 'Nthawi is not connected yet',
     description:
-      'This site has not been connected to the WorkSure service. Please try again later or contact support.',
+      'This site has not been connected to the Nthawi service. Please try again later or contact support.',
   },
   not_available: {
     title: 'This is not available yet',
-    description: 'This part of WorkSure has not been switched on yet.',
+    description: 'This part of Nthawi has not been switched on yet.',
   },
   unauthenticated: {
     title: 'Please sign in again',

@@ -2,11 +2,11 @@
 
 ## Public research
 
-- [Connecteam: Employee Time Clock](https://connecteam.com/employee-time-clock-app/) groups time recording, the manager’s live view and timesheet review as successive jobs. Its public navigation groups operational features separately from communications and HR. WorkSure applies that distinction to **Workforce**, **Time & attendance** and **Insights**. A supervisor sees the work site, while an employee opens directly on their shift.
-- [Connecteam: Employee Onboarding](https://connecteam.com/solutions/employee-onboarding/) describes bringing employees into a mobile workplace. WorkSure’s smaller setup sequence ends at a concrete outcome: an assigned employee and a printable code at the door. Operators can leave setup between steps.
-- [Attio’s public product presentation](https://attio.com/) puts identity, record details and a chronological activity history together. WorkSure pairs a correction with its original times and dated review trail; employee records link to a profile rather than expanding every field in the directory.
+- [Connecteam: Employee Time Clock](https://connecteam.com/employee-time-clock-app/) groups time recording, the manager’s live view and timesheet review as successive jobs. Its public navigation groups operational features separately from communications and HR. Nthawi applies that distinction to **Workforce**, **Time & attendance** and **Insights**. A supervisor sees the work site, while an employee opens directly on their shift.
+- [Connecteam: Employee Onboarding](https://connecteam.com/solutions/employee-onboarding/) describes bringing employees into a mobile workplace. Nthawi’s smaller setup sequence ends at a concrete outcome: an assigned employee and a printable code at the door. Operators can leave setup between steps.
+- [Attio’s public product presentation](https://attio.com/) puts identity, record details and a chronological activity history together. Nthawi pairs a correction with its original times and dated review trail; employee records link to a profile rather than expanding every field in the directory.
 
-These are observations of public pages, not authenticated product audits. The attempted Attio table-view documentation URL was unavailable; no conclusions about its private filtering controls are claimed. No competitor screenshot, logo, illustration, code, customer data or marketing claim is included in WorkSure.
+These are observations of public pages, not authenticated product audits. The attempted Attio table-view documentation URL was unavailable; no conclusions about its private filtering controls are claimed. No competitor screenshot, logo, illustration, code, customer data or marketing claim is included in Nthawi.
 
 ## Original design language
 

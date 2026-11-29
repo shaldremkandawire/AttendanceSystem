@@ -20,7 +20,7 @@ export function Brand() {
   return (
     <Link href="/" className="brand">
       <Mark />
-      WorkSure
+      Nthawi
     </Link>
   )
 }

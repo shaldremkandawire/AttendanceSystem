@@ -1,4 +1,4 @@
-# Running and verifying WorkSure
+# Running and verifying Nthawi
 
 ```sh
 corepack pnpm lint

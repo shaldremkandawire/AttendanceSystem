@@ -1,6 +1,6 @@
-# WorkSure
+# Nthawi
 
-An attendance-first web application for Malawian workplaces. This project continues the **WorkSure UI/UX design** v0 export. The original brief allows a typed frontend integration when a backend is unavailable; that is the implementation in this repository.
+An attendance-first web application for Malawian workplaces. This project continues the **Nthawi UI/UX design** v0 export. The original brief allows a typed frontend integration when a backend is unavailable; that is the implementation in this repository.
 
 ## Run locally
 
@@ -15,7 +15,7 @@ Open **http://localhost:3000** for the public site, or **http://localhost:3000/p
 
 ## Workplace tour
 
-The landing page includes a self-hosted, 63-second workplace tour with English captions and a transcript. The film pairs illustrative workplace footage with screens captured from the WorkSure sample workspace. Presenter and shop-floor footage: [Anthony Shkraba Production](https://www.pexels.com/video/a-man-walking-and-talking-in-the-camera-while-holding-a-notebook-and-a-pen-8135871/) and Tiger Lily ([entrance](https://www.pexels.com/video/men-talking-while-walking-in-the-warehouse-4280746/), [aisle](https://www.pexels.com/video/man-doing-inventory-at-the-warehouse-in-his-digital-tablet-4292582/), [supervisor](https://www.pexels.com/video/men-having-a-conversation-at-work-in-the-warehouse-4293549/), [closing](https://www.pexels.com/video/men-in-the-warehouse-having-a-discussion-4280924/)), under the [Pexels license](https://www.pexels.com/license/). The original script uses [Piper Joe](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/joe/medium/MODEL_CARD) voice-over. The people shown are actors, not WorkSure customers.
+The landing page includes a self-hosted, 63-second workplace tour with English captions and a transcript. The film pairs illustrative workplace footage with attendance screens. Presenter and shop-floor footage: [Anthony Shkraba Production](https://www.pexels.com/video/a-man-walking-and-talking-in-the-camera-while-holding-a-notebook-and-a-pen-8135871/) and Tiger Lily ([entrance](https://www.pexels.com/video/men-talking-while-walking-in-the-warehouse-4280746/), [aisle](https://www.pexels.com/video/man-doing-inventory-at-the-warehouse-in-his-digital-tablet-4292582/), [supervisor](https://www.pexels.com/video/men-having-a-conversation-at-work-in-the-warehouse-4293549/), [closing](https://www.pexels.com/video/men-in-the-warehouse-having-a-discussion-4280924/)), under the [Pexels license](https://www.pexels.com/license/). The original script uses [Piper Joe](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/joe/medium/MODEL_CARD) voice-over. The people shown are actors, not Nthawi customers.
 
 ## Choose the data source
 

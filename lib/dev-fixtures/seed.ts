@@ -567,7 +567,7 @@ export function createStore(now = new Date()): Store {
   ]
 
   const accessGrants: SupportAccessGrant[] = [
-    { id: 'acc_1', organisationId: 'org_mzuzu', organisationName: 'Mzuzu Motor Spares', grantedTo: 'WorkSure Operations', reason: 'Owner asked us to check why the new workplace did not appear for employees (ticket: second workplace).', grantedAt: ago(9, '13:20'), expiresAt: ago(9, '17:20') },
+    { id: 'acc_1', organisationId: 'org_mzuzu', organisationName: 'Mzuzu Motor Spares', grantedTo: 'Nthawi Operations', reason: 'Owner asked us to check why the new workplace did not appear for employees (ticket: second workplace).', grantedAt: ago(9, '13:20'), expiresAt: ago(9, '17:20') },
   ]
 
   return {
@@ -575,7 +575,7 @@ export function createStore(now = new Date()): Store {
       owner: { id: 'usr_linda', fullName: 'Linda Chirwa', email: 'linda@chitsime.example', phone: '+265 999 000 111' },
       supervisor: { id: 'usr_kondwani', fullName: 'Kondwani Nyirenda', email: employee(SAMPLE_SUPERVISOR_ID).email },
       employee: { id: 'usr_thandiwe', fullName: 'Thandiwe Phiri', email: employee(SAMPLE_EMPLOYEE_ID).email },
-      platform: { id: 'usr_ops', fullName: 'WorkSure Operations', email: 'operations@worksure.example' },
+      platform: { id: 'usr_ops', fullName: 'Nthawi Operations', email: 'operations@nthawi.example' },
     },
     organisations,
     workplaces,

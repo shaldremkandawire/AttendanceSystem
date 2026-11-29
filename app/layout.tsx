@@ -16,6 +16,13 @@ const inter = localFont({
   display: 'swap',
 })
 
+const outfit = localFont({
+  src: './fonts/outfit-variable.ttf',
+  weight: '100 900',
+  variable: '--font-outfit',
+  display: 'swap',
+})
+
 export const metadata: Metadata = {
   title: {
     default: `${SITE.name} — ${SITE.tagline}`,
@@ -50,7 +57,7 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} bg-background`}>
+    <html lang="en" className={`${inter.variable} ${outfit.variable} bg-background`}>
       <body className="font-sans antialiased">
         <a href="#content" className="skip-link">
           Skip to content

@@ -1,8 +1,8 @@
 export const SITE = {
-  name: 'WorkSure',
+  name: 'Nthawi',
   tagline: 'Workforce accountability, simplified.',
   description:
-    'WorkSure helps businesses verify employee attendance, monitor punctuality and maintain reliable workforce records without expensive attendance hardware.',
+    'Nthawi helps businesses verify employee attendance, monitor punctuality and maintain reliable workforce records without expensive attendance hardware.',
   /** Published contact channels. Left empty until the operator configures them. */
   supportEmail: process.env.NEXT_PUBLIC_SUPPORT_EMAIL || null,
   supportPhone: process.env.NEXT_PUBLIC_SUPPORT_PHONE || null,

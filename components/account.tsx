@@ -48,7 +48,7 @@ export function Account({ mode, token }: { mode: string; token: string }) {
     <div className="account-page">
       <Brand />
       <main id="content" className="account-card">
-        <p className="eyebrow">WorkSure / {mode === 'preview' ? 'Development' : 'Accounts'}</p>
+        <p className="eyebrow">Nthawi / {mode === 'preview' ? 'Development' : 'Accounts'}</p>
         <h1>{titles[mode]}</h1>
         {mode === 'preview' ? (
           <>

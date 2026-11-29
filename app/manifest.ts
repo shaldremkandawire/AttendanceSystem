@@ -1,8 +1,8 @@
 import type { MetadataRoute } from 'next'
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'WorkSure Attendance',
-    short_name: 'WorkSure',
+    name: 'Nthawi Attendance',
+    short_name: 'Nthawi',
     description: 'Your workplace time clock and shift history.',
     start_url: '/employee/home',
     scope: '/',

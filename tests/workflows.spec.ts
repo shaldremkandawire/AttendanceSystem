@@ -98,7 +98,7 @@ test('the landing tour plays inline with timed captions and a readable transcrip
   await page.setViewportSize({ width: 360, height: 800 })
   await page.goto('/')
   const film = page.locator('video')
-  await expect(film).toHaveAccessibleName('A shift with WorkSure')
+  await expect(film).toHaveAccessibleName('A shift with Nthawi')
   await film.evaluate(async (video: HTMLVideoElement) => {
     video.muted = true
     video.textTracks[0].mode = 'showing'

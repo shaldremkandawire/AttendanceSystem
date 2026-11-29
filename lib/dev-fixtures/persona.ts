@@ -31,7 +31,7 @@ export const PERSONAS: { id: PersonaId; role: string; name: string; description:
   {
     id: 'platform',
     role: 'Platform administrator',
-    name: 'WorkSure Operations',
+    name: 'Nthawi Operations',
     description: 'Tenant, subscription and support administration.',
     home: '/platform/dashboard',
   },

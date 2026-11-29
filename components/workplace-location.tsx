@@ -97,7 +97,7 @@ export function Poster({ workplace: w }: { workplace: Workplace }) {
   return (
     <Panel title="Workplace credentials">
       <div className="poster" data-poster>
-        <b>WorkSure / Time clock</b>
+        <b>Nthawi / Time clock</b>
         <h2>{w.name}</h2>
         {image ? (
           <Image
@@ -111,7 +111,7 @@ export function Poster({ workplace: w }: { workplace: Workplace }) {
           <p>{failed ? 'Cannot generate this code.' : 'Preparing code…'}</p>
         )}
         <p>
-          Open WorkSure, choose your attendance action and scan this code. Allow location access to
+          Open Nthawi, choose your attendance action and scan this code. Allow location access to
           confirm your workplace.
         </p>
       </div>

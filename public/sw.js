@@ -1,6 +1,6 @@
 // Only explicitly public assets enter the cache. Never store an account page,
 // Next.js flight response, payment, location or API response.
-const cacheName = 'worksure-public-v1'
+const cacheName = 'nthawi-public-v2'
 const assets = ['/offline.html', '/worksure-192.png', '/worksure-512.png']
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(assets)))
@@ -12,7 +12,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith('worksure-public-') && key !== cacheName)
+            .filter((key) => key.startsWith('nthawi-public-') && key !== cacheName)
             .map((key) => caches.delete(key)),
         ),
       )
