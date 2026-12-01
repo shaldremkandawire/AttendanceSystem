@@ -3,14 +3,22 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
+import { DATA_SOURCE } from '@/lib/api/client'
+import { describeError } from '@/lib/api/errors'
 import {
+  useApiAction,
   useAttendance,
   useAttendanceAttempts,
+  useAttendanceRecords,
   useCorrections,
+  useDashboardSummary,
   useEmployees,
+  useLiveAttendance,
   useNow,
   useOrganisation,
+  useReportTrends,
   useSchedules,
+  useTimesheets,
   useWorkplaces,
 } from '@/lib/api/hooks'
 import {
@@ -22,6 +30,15 @@ import {
   type Granularity,
 } from '@/lib/attendance/logic'
 import { DEFAULT_TIMEZONE } from '@/lib/config/site'
+import { downloadFile } from '@/lib/csv'
+import type {
+  AttendanceRecord,
+  DashboardTrendRow,
+  Employee,
+  Presence,
+  VerificationStatus,
+  Workplace,
+} from '@/lib/domain/types'
 import { addDays, formatDate, formatDuration, formatTime, localDate, startOfWeek } from '@/lib/time'
 import { useShell } from './shell'
 import {
@@ -40,6 +57,82 @@ import {
 
 const Trend = dynamic(() => import('./trend'), { ssr: false })
 const options = (items: string[]): [string, string][] => items.map((v) => [v, human(v)])
+
+function serverPresence(record: AttendanceRecord): Presence {
+  if (!record.checkIn) return 'none'
+  if (record.sessionStatus === 'COMPLETED' || record.checkOut) return 'checked_out'
+  if (record.sessionStatus === 'INCOMPLETE') return 'missing_checkout'
+  return 'working'
+}
+
+function serverVerification(record: AttendanceRecord): VerificationStatus | null {
+  const states = [record.checkIn?.verification, record.checkOut?.verification].filter(
+    (value): value is VerificationStatus => Boolean(value),
+  )
+  if (!states.length) return null
+  if (states.includes('pending_review')) return 'pending_review'
+  if (states.includes('corrected')) return 'corrected'
+  return 'verified'
+}
+
+function mapServerRecordsToRows(
+  records: AttendanceRecord[],
+  employees: Employee[],
+  workplaces: Workplace[],
+): DayRow[] {
+  const employeeById = new Map(employees.map((e) => [e.id, e]))
+  const workplaceById = new Map(workplaces.map((w) => [w.id, w]))
+  return records.map((record) => {
+    const employee = employeeById.get(record.employeeId) ?? {
+      id: record.employeeId,
+      organisationId: record.organisationId,
+      fullName: record.employeeId,
+      email: '',
+      employeeCode: '',
+      position: '',
+      workplaceId: record.workplaceId,
+      scheduleId: null,
+      role: 'employee',
+      supervisedWorkplaceIds: [],
+      status: 'active',
+      createdAt: record.date,
+    }
+    return {
+      key: `${record.id}:${record.date}`,
+      date: record.date,
+      employee,
+      workplace: workplaceById.get(record.workplaceId) ?? null,
+      record,
+      scheduledStart: record.scheduledStart,
+      scheduledEnd: record.scheduledEnd,
+      status: record.serverAttendanceStatus ?? 'not_due',
+      presence: serverPresence(record),
+      lateByMinutes: null,
+      workedMinutes:
+        record.grossDurationSeconds !== null && record.grossDurationSeconds !== undefined
+          ? Math.round(record.grossDurationSeconds / 60)
+          : null,
+      verification: serverVerification(record),
+    }
+  })
+}
+
+function isValidRange(from: string, to: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return false
+  const start = new Date(`${from}T00:00:00Z`)
+  const end = new Date(`${to}T00:00:00Z`)
+  if (
+    !Number.isFinite(start.getTime()) ||
+    !Number.isFinite(end.getTime()) ||
+    start.toISOString().slice(0, 10) !== from ||
+    end.toISOString().slice(0, 10) !== to
+  ) {
+    return false
+  }
+  const diffDays = (end.getTime() - start.getTime()) / 86_400_000
+  return diffDays >= 0 && diffDays <= 366
+}
+
 export function useRoster() {
   const { slug } = useShell()
   const org = useOrganisation(slug),
@@ -48,7 +141,12 @@ export function useRoster() {
     workplaces = useWorkplaces(slug)
   return { org, employees, schedules, workplaces, queries: [org, employees, schedules, workplaces] }
 }
-export function useDayBook(days: number, live = false) {
+
+export function useDayBook(
+  days: number,
+  live = false,
+  filters?: { workplaceId?: string; employeeId?: string },
+) {
   const roster = useRoster(),
     { slug } = useShell(),
     now = useNow()
@@ -57,25 +155,35 @@ export function useDayBook(days: number, live = false) {
   const [selected, setRange] = useState<{ from: string; to: string } | null>(null)
   const from = selected?.from || (today ? addDays(today, 1 - days) : ''),
     to = selected?.to || today
-  const attendance = useAttendance(slug, today ? { from, to } : null, live)
+  const rangeParam =
+    today && isValidRange(from, to)
+      ? {
+          from,
+          to,
+          ...(filters?.workplaceId ? { workplaceId: filters.workplaceId } : {}),
+          ...(filters?.employeeId ? { employeeId: filters.employeeId } : {}),
+        }
+      : null
+  const attendance = useAttendance(slug, rangeParam, live)
   const { employees, schedules, workplaces } = roster
-  const rows = useMemo(
-    () =>
-      now && employees.data && schedules.data && workplaces.data && attendance.data
-        ? buildRows(
-            {
-              employees: employees.data,
-              schedules: schedules.data,
-              workplaces: workplaces.data,
-              records: attendance.data,
-            },
-            { from, to },
-            now,
-            tz,
-          )
-        : [],
-    [now, employees.data, schedules.data, workplaces.data, attendance.data, from, to, tz],
-  )
+  const rows = useMemo(() => {
+    if (!now || !employees.data || !workplaces.data || !attendance.data) return []
+    if (DATA_SOURCE === 'api') {
+      return mapServerRecordsToRows(attendance.data, employees.data, workplaces.data)
+    }
+    if (!schedules.data) return []
+    return buildRows(
+      {
+        employees: employees.data,
+        schedules: schedules.data,
+        workplaces: workplaces.data,
+        records: attendance.data,
+      },
+      { from, to },
+      now,
+      tz,
+    )
+  }, [now, employees.data, schedules.data, workplaces.data, attendance.data, from, to, tz])
   return {
     ...roster,
     queries: [...roster.queries, attendance],
@@ -88,6 +196,7 @@ export function useDayBook(days: number, live = false) {
     setRange,
   }
 }
+
 export function Range({
   from,
   to,
@@ -106,10 +215,13 @@ export function Range({
         <input
           type="date"
           value={from}
-          min={addDays(to, -365)}
+          min={addDays(to, -366)}
           max={to}
           onChange={(e) => {
-            if (e.target.value && e.target.validity.valid) setRange({ from: e.target.value, to })
+            const nextFrom = e.target.value
+            if (e.target.validity.valid && isValidRange(nextFrom, to)) {
+              setRange({ from: nextFrom, to })
+            }
           }}
         />
       </label>
@@ -118,68 +230,92 @@ export function Range({
         <input
           type="date"
           value={to}
-          max={today < addDays(from, 365) ? today : addDays(from, 365)}
+          max={today < addDays(from, 366) ? today : addDays(from, 366)}
           min={from}
           onChange={(e) => {
-            if (e.target.value && e.target.validity.valid) setRange({ from, to: e.target.value })
+            const nextTo = e.target.value
+            if (e.target.validity.valid && isValidRange(from, nextTo)) {
+              setRange({ from, to: nextTo })
+            }
           }}
         />
       </label>
     </>
   )
 }
+
 export function DayTable({
   rows,
   tz,
   base,
   exportName,
+  onServerExport,
+  serverExportPending,
 }: {
   rows: DayRow[]
   tz: string
   base: string
   exportName?: string
+  onServerExport?: () => void
+  serverExportPending?: boolean
 }) {
+  const liveMode = DATA_SOURCE === 'api'
   return (
-    <Grid
-      exportName={exportName}
-      headers={[
-        'Employee',
-        'Date',
-        'Workplace',
-        'Expected',
-        'Check-in',
-        'Check-out',
-        'Arrival',
-        'Presence',
-        'Verification',
-        'Hours',
-        'Original in / out',
-      ]}
-      rows={rows.map((r) => [
-        {
-          text: r.employee.fullName,
-          view: (
-            <Link className="text-link" href={`${base}/employees/${r.employee.id}`}>
-              {r.employee.fullName}
-            </Link>
-          ),
-        },
-        r.date,
-        r.workplace?.name || 'Unassigned',
-        r.scheduledStart,
-        formatTime(r.record?.checkIn?.at, tz),
-        formatTime(r.record?.checkOut?.at, tz),
-        badge(r.status),
-        badge(r.presence === 'none' ? null : r.presence),
-        badge(r.verification),
-        formatDuration(r.workedMinutes),
-        r.record?.original
-          ? `${formatTime(r.record.original.checkInAt, tz)} / ${formatTime(r.record.original.checkOutAt, tz)}`
-          : '—',
-      ])}
-    />
+    <>
+      <Grid
+        exportName={liveMode ? undefined : exportName}
+        headers={[
+          'Employee',
+          'Date',
+          'Workplace',
+          'Expected',
+          'Check-in',
+          'Check-out',
+          'Arrival',
+          'Presence',
+          'Verification',
+          liveMode ? 'Gross elapsed hours' : 'Hours',
+          'Original in / out',
+        ]}
+        rows={rows.map((r) => [
+          {
+            text: r.employee.fullName,
+            view: (
+              <Link className="text-link" href={`${base}/employees/${r.employee.id}`}>
+                {r.employee.fullName}
+              </Link>
+            ),
+          },
+          r.date,
+          r.workplace?.name || 'Unassigned',
+          r.scheduledStart,
+          formatTime(r.record?.checkIn?.at, tz),
+          formatTime(r.record?.checkOut?.at, tz),
+          badge(r.status),
+          badge(r.presence === 'none' ? null : r.presence),
+          badge(r.verification),
+          formatDuration(r.workedMinutes),
+          r.record?.original
+            ? `${formatTime(r.record.original.checkInAt, tz)} / ${formatTime(r.record.original.checkOutAt, tz)}`
+            : '—',
+        ])}
+      />
+      {liveMode && onServerExport && (
+        <div className="row" style={{ marginTop: '0.75rem' }}>
+          <button
+            type="button"
+            className="btn outline"
+            disabled={serverExportPending}
+            onClick={onServerExport}
+          >
+            {serverExportPending ? 'Preparing CSV…' : 'Export CSV ↓'}
+          </button>
+        </div>
+      )}
+    </>
   )
 }
+
 const reportOptions = [
   'daily',
   'weekly',
@@ -189,6 +325,7 @@ const reportOptions = [
   'working_hours',
   'workplace_comparison',
 ]
+
 function SummaryTable({ rows, mode }: { rows: DayRow[]; mode: string }) {
   const group = (r: DayRow) =>
     mode === 'workplace_comparison'
@@ -196,8 +333,8 @@ function SummaryTable({ rows, mode }: { rows: DayRow[]; mode: string }) {
       : mode === 'employee_punctuality' || mode === 'working_hours'
         ? r.employee.fullName
         : periodKey(r.date, mode as Granularity)
-  const data: Cell[][] = Array.from(groupBy(rows, group), ([key, group]) => {
-    const s = summarise(group)
+  const data: Cell[][] = Array.from(groupBy(rows, group), ([key, grp]) => {
+    const s = summarise(grp)
     return [
       key,
       s.expected,
@@ -226,7 +363,427 @@ function SummaryTable({ rows, mode }: { rows: DayRow[]; mode: string }) {
     />
   )
 }
+
+function ServerTrendsTable({
+  trends,
+  workplaces,
+}: {
+  trends: DashboardTrendRow[]
+  workplaces: Workplace[]
+}) {
+  const nameById = new Map(workplaces.map((w) => [w.id, w.name]))
+  return (
+    <Grid
+      headers={[
+        'Date',
+        'Workplace',
+        'Expected',
+        'Checked in',
+        'On time',
+        'Late',
+        'Absent',
+        'Incomplete',
+        'Gross elapsed hours',
+        'Attendance %',
+        'Punctuality %',
+      ]}
+      rows={[...trends]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .map((row) => [
+          row.date,
+          nameById.get(row.workplaceId) ?? row.workplaceId,
+          row.expected,
+          row.checkedIn,
+          row.onTime,
+          row.late,
+          row.absent,
+          row.incomplete,
+          formatDuration(Math.round(row.grossDurationSeconds / 60)),
+          row.attendancePercent === null ? 'Unavailable' : `${Math.round(row.attendancePercent)}%`,
+          row.punctualityPercent === null ? 'Unavailable' : `${Math.round(row.punctualityPercent)}%`,
+        ])}
+      empty="No daily summary rows for this period."
+    />
+  )
+}
+
 export function AttendanceView({ page }: { page: string }) {
+  if (DATA_SOURCE === 'api') return <LiveAttendanceView page={page} />
+  return <SampleAttendanceView page={page} />
+}
+
+function LiveAttendanceView({ page }: { page: string }) {
+  const { slug, base, session, owner, search } = useShell()
+  const dashboard = page === 'dashboard',
+    live = page === 'attendance/live',
+    timesheets = page === 'attendance/timesheets',
+    recordsPage = page === 'attendance/records',
+    report = page === 'reports'
+
+  const orgQuery = useOrganisation(slug)
+  const employeesQuery = useEmployees(slug)
+  const workplacesQuery = useWorkplaces(slug)
+  const now = useNow()
+  const tz = orgQuery.data?.timezone || DEFAULT_TIMEZONE
+  const today = now ? localDate(now, tz) : ''
+  const [selected, setRange] = useState<{ from: string; to: string } | null>(null)
+  const defaultDays = dashboard ? 7 : live ? 1 : 30
+  const from = selected?.from || (today ? addDays(today, 1 - defaultDays) : ''),
+    to = selected?.to || today
+
+  const [wp, setWp] = useState('')
+  const [status, setStatus] = useState('')
+  const [verify, setVerify] = useState('')
+  const [emp, setEmp] = useState('')
+  const [reportKind, setReportKind] = useState<'attendance' | 'punctuality' | 'working-hours'>(
+    'attendance',
+  )
+  const [storedExportId, setStoredExportId] = useState('')
+  const [storedExportUrl, setStoredExportUrl] = useState('')
+  const [storedExportError, setStoredExportError] = useState('')
+
+  const { run, pending: actionPending } = useApiAction()
+
+  const activeRange =
+    today && isValidRange(from, to)
+      ? {
+          from,
+          to,
+          ...(wp ? { workplaceId: wp } : {}),
+          ...(emp && !dashboard ? { employeeId: emp } : {}),
+        }
+      : null
+  const todayRange = today
+    ? {
+        from: today,
+        to: today,
+        ...(wp ? { workplaceId: wp } : {}),
+        ...(emp && !dashboard ? { employeeId: emp } : {}),
+      }
+    : null
+
+  const liveRecordsQuery = useLiveAttendance(
+    slug,
+    dashboard || live ? todayRange : null,
+  )
+  const historicalRecordsQuery = useAttendanceRecords(
+    slug,
+    recordsPage ? activeRange : null,
+  )
+  const timesheetsQuery = useTimesheets(slug, timesheets ? activeRange : null)
+  const summaryQuery = useDashboardSummary(
+    slug,
+    dashboard || live ? todayRange : report ? activeRange : null,
+    dashboard || live,
+  )
+  const trendsQuery = useReportTrends(
+    slug,
+    report ? reportKind : 'attendance',
+    dashboard || report ? activeRange : null,
+  )
+
+  const requiredQueries = [
+    orgQuery,
+    employeesQuery,
+    workplacesQuery,
+    ...(dashboard ? [liveRecordsQuery, summaryQuery, trendsQuery] : []),
+    ...(live ? [liveRecordsQuery, summaryQuery] : []),
+    ...(recordsPage ? [historicalRecordsQuery] : []),
+    ...(timesheets ? [timesheetsQuery] : []),
+    ...(report ? [summaryQuery, trendsQuery] : []),
+  ]
+
+  if (waiting(...requiredQueries) || !now) {
+    return <Wait queries={requiredQueries} />
+  }
+
+  const org = orgQuery.data!
+  const employees = employeesQuery.data!
+  const workplaces = workplacesQuery.data!
+  const activeRecords = dashboard || live
+    ? liveRecordsQuery.data!
+    : recordsPage
+      ? historicalRecordsQuery.data!
+      : timesheets
+        ? timesheetsQuery.data!
+        : []
+
+  const rows = mapServerRecordsToRows(activeRecords, employees, workplaces)
+  const filtered = rows.filter(
+    (r) =>
+      (!wp || r.workplace?.id === wp) &&
+      (!emp || r.employee.id === emp) &&
+      (!status || status === r.status) &&
+      (!verify || verify === r.verification) &&
+      `${r.employee.fullName} ${r.employee.employeeCode}`
+        .toLowerCase()
+        .includes(search.toLowerCase()),
+  )
+
+  const summary = summaryQuery.data
+  const trends = trendsQuery.data ?? []
+
+  async function triggerCsvExport() {
+    if (!activeRange && !todayRange) return
+    const queryRange = dashboard || live ? todayRange! : activeRange!
+    const result = await run((api) => api.downloadReportCsv(slug, queryRange))
+    if (result.ok) {
+      downloadFile('attendance.csv', result.data, 'text/csv;charset=utf-8')
+    }
+  }
+
+  const title = dashboard
+    ? owner
+      ? `Hello, ${session.user.fullName.split(' ')[0]}`
+      : 'Supervisor overview'
+    : live
+      ? 'Live attendance'
+      : report
+        ? 'Reports'
+        : timesheets
+          ? 'Timesheets'
+          : 'Attendance records'
+
+  return (
+    <>
+      <Heading
+        title={title}
+        note={
+          dashboard || live
+            ? `${formatDate(today, 'long')} · ${tz}`
+            : report
+              ? 'Server-computed daily summaries, punctuality and gross elapsed hours.'
+              : 'Shift history in the organisation’s local timezone.'
+        }
+      >
+        {dashboard && (
+          <Link className="btn primary" href={`${base}/attendance/corrections`}>
+            Review corrections →
+          </Link>
+        )}
+      </Heading>
+      {owner && org.onboardingStep !== 'done' && (
+        <p className="notice">
+          Finish setting up your organisation.{' '}
+          <Link className="text-link" href={`${base}/onboarding`}>
+            Resume setup →
+          </Link>
+        </p>
+      )}
+      <div className="filters">
+        <Filter
+          label="Workplace"
+          value={wp}
+          set={setWp}
+          all="All workplaces"
+          options={workplaces.map((w) => [w.id, w.name])}
+        />
+        {!live && !dashboard && <Range from={from} to={to} today={today} setRange={setRange} />}
+      </div>
+      {(dashboard || live || report) && summary && (
+        <>
+          <Metrics
+            items={[
+              ['Expected', summary.expected],
+              ['Checked in', summary.checkedIn],
+              ['On time', summary.onTime],
+              ['Late arrivals', summary.late],
+              ['Not checked in', summary.overdue + summary.notYet],
+              ['Checked out', summary.checkedOut],
+              [
+                'Attendance rate',
+                summary.attendancePercent === null
+                  ? 'Unavailable'
+                  : `${Math.round(summary.attendancePercent)}%`,
+              ],
+              [
+                'Punctuality rate',
+                summary.punctualityPercent === null
+                  ? 'Unavailable'
+                  : `${Math.round(summary.punctualityPercent)}%`,
+              ],
+              ['Gross elapsed hours', formatDuration(Math.round(summary.grossDurationSeconds / 60))],
+            ]}
+          />
+          <p className="caption">
+            Gross elapsed hours report total shift duration without unpaid break deductions.
+            Incomplete sessions have no completed duration. Historical ranges reflect materialised
+            shifts only.
+          </p>
+        </>
+      )}
+
+      {!report && (
+        <Panel
+          title={
+            dashboard
+              ? 'Live attendance'
+              : timesheets
+                ? 'Employee timesheets'
+                : 'Shift register'
+          }
+        >
+          <div className="filters">
+            {!dashboard && (
+              <Filter
+                label="Employee"
+                all="All employees"
+                options={employees.map((e) => [e.id, e.fullName])}
+                value={emp}
+                set={setEmp}
+              />
+            )}
+            <Filter
+              label="Arrival"
+              all="All statuses"
+              value={status}
+              set={setStatus}
+              options={options(['on_time', 'late', 'not_due', 'not_checked_in', 'absent'])}
+            />
+            {!dashboard && (
+              <Filter
+                label="Verification"
+                all="All states"
+                value={verify}
+                set={setVerify}
+                options={options(['verified', 'corrected', 'pending_review'])}
+              />
+            )}
+          </div>
+          <DayTable
+            rows={filtered}
+            tz={tz}
+            base={base}
+            onServerExport={dashboard ? undefined : triggerCsvExport}
+            serverExportPending={actionPending}
+          />
+        </Panel>
+      )}
+
+      {dashboard && <FollowUp rows={rows} wp={wp} from={today} tz={tz} />}
+
+      {(dashboard || report) && (
+        <Panel title={report ? 'Report builder' : 'Attendance over the selected period'}>
+          <div className="filters" role="group" aria-label="Analysis period">
+            {dashboard && <Range from={from} to={to} today={today} setRange={setRange} />}
+            {report && (
+              <>
+                <Filter
+                  label="Employee"
+                  all="All employees"
+                  options={employees.map((e) => [e.id, e.fullName])}
+                  value={emp}
+                  set={setEmp}
+                />
+                <Filter
+                  label="Report endpoint"
+                  value={reportKind}
+                  set={(v) => setReportKind(v as 'attendance' | 'punctuality' | 'working-hours')}
+                  options={[
+                    ['attendance', 'Attendance report'],
+                    ['punctuality', 'Punctuality report'],
+                    ['working-hours', 'Working hours report'],
+                  ]}
+                />
+              </>
+            )}
+          </div>
+          {report && (
+            <p className="caption">
+              Attendance, punctuality, and working-hours routes return the same daily workplace
+              summary metrics in API v1.
+            </p>
+          )}
+          {!trends.length ? (
+            <Empty>No attendance data for this period.</Empty>
+          ) : (
+            <>
+              <Trend trendRows={trends} compact={employees.length <= 3} />
+              <ServerTrendsTable trends={trends} workplaces={workplaces} />
+            </>
+          )}
+          {report && (
+            <div className="row" style={{ marginTop: '0.75rem' }}>
+              <button
+                type="button"
+                className="btn outline"
+                disabled={actionPending}
+                onClick={triggerCsvExport}
+              >
+                {actionPending ? 'Preparing CSV…' : 'Direct CSV download ↓'}
+              </button>
+            </div>
+          )}
+        </Panel>
+      )}
+
+      {report && owner && (
+        <Panel title="Stored CSV exports">
+          <p>
+            Generate an export file in object storage and retrieve a short-lived download link
+            (valid for 60 seconds). Requires configured server object storage.
+          </p>
+          <div className="row">
+            <button
+              type="button"
+              className="btn outline"
+              disabled={actionPending || !activeRange}
+              onClick={async () => {
+                if (!activeRange) return
+                setStoredExportError('')
+                setStoredExportUrl('')
+                const result = await run((api) => api.createStoredExport(slug, activeRange), {
+                  onError: (err) => setStoredExportError(describeError(err).description),
+                })
+                if (result.ok) setStoredExportId(result.data.id)
+              }}
+            >
+              Create stored export
+            </button>
+            {storedExportId && (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={actionPending}
+                onClick={async () => {
+                  setStoredExportError('')
+                  const result = await run((api) => api.getStoredExportUrl(slug, storedExportId), {
+                    onError: (err) => setStoredExportError(describeError(err).description),
+                  })
+                  if (result.ok) setStoredExportUrl(result.data.url)
+                }}
+              >
+                Get 60s download link
+              </button>
+            )}
+          </div>
+          {storedExportId && (
+            <p className="caption">Stored export ID: <code>{storedExportId}</code></p>
+          )}
+          {storedExportUrl && (
+            <p>
+              <a
+                className="text-link"
+                href={storedExportUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Download stored CSV (expires in 60 seconds) →
+              </a>
+            </p>
+          )}
+          {storedExportError && (
+            <p className="error" role="alert">
+              {storedExportError}
+            </p>
+          )}
+        </Panel>
+      )}
+    </>
+  )
+}
+
+function SampleAttendanceView({ page }: { page: string }) {
   const { slug, base, session, owner, search } = useShell()
   const dashboard = page === 'dashboard',
     live = page === 'attendance/live',
@@ -427,6 +984,7 @@ export function AttendanceView({ page }: { page: string }) {
     </>
   )
 }
+
 function FollowUp({
   rows,
   wp,
@@ -439,7 +997,7 @@ function FollowUp({
   tz: string
 }) {
   const { slug, base } = useShell(),
-    attempts = useAttendanceAttempts(slug, { from, to: from }),
+    attempts = useAttendanceAttempts(slug, { from, to: from, ...(wp ? { workplaceId: wp } : {}) }),
     cor = useCorrections(slug),
     employees = useEmployees(slug)
   if (waiting(attempts, cor, employees)) return <Wait queries={[attempts, cor, employees]} />

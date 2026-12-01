@@ -9,7 +9,7 @@ corepack pnpm build
 corepack pnpm start
 ```
 
-The test runner starts its own preview server on `127.0.0.1:3187`. Leave that port free. If this project already has a development server running, set `WORKSURE_TEST_BASE_URL=http://localhost:3000` to test that **sample-data preview** instead. To use an installed browser, set `PLAYWRIGHT_CHANNEL=msedge` or `chrome` before running tests. On Windows PowerShell, use `$env:PLAYWRIGHT_CHANNEL = 'msedge'`. Test contexts have independent storage. Navigation, out-of-bound location tests, generated records and payment decisions occur only in the fixture.
+The test runner starts its own preview server on `127.0.0.1:3187`. Leave that port free. If this project already has a development server running, set `NTHAWI_TEST_BASE_URL=http://localhost:3000` to test that **sample-data preview** instead. To use an installed browser, set `PLAYWRIGHT_CHANNEL=msedge` or `chrome` before running tests. On Windows PowerShell, use `$env:PLAYWRIGHT_CHANNEL = 'msedge'`. Test contexts have independent storage. Navigation, out-of-bound location tests, generated records and payment decisions occur only in the fixture.
 
 ## Coverage
 

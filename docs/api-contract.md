@@ -1,6 +1,8 @@
 # Integration contract
 
-`lib/api/contract.ts` is the typed service boundary. `lib/domain/types.ts` defines payloads and enums, and `lib/api/http.ts` is the executable route-by-route mapping. `NEXT_PUBLIC_WORKSURE_API_URL` is a public **base URL**, never a secret. The browser includes credentials on requests. The API must issue a secure, HTTP-only session cookie, enforce CSRF/origin policy and configure credentialed CORS if hosted on another origin.
+> **Historical UI model, superseded for backend integration.** The authoritative wire contract is [Contract v1](contracts/v1/api-contract.md). This file describes the pre-v1 UI domain model and fixture behavior; `lib/api/http.ts` is now a generic typed transport, not the old route-by-route adapter described below.
+
+This document is retained as a reference for the pre-v1 UI model and mock adapter only. The live HTTP transport is defined by `docs/contracts/v1/openapi.v1.json` and `docs/contracts/v1/api-types.ts`; configure it using the variables in `.env.example`. The `lib/api/contract.ts` domain interface remains for the current UI fixtures until each module is migrated.
 
 | Resource under base URL | Reads and writes |
 |---|---|

@@ -30,7 +30,7 @@
   color: var(--foreground);
   text-decoration: none;
 }
-.brand svg,
+.brand img,
 .btn svg,
 .status svg {
   flex: none;
@@ -229,20 +229,19 @@ small,
   scroll-margin-top: 110px;
 }
 .hero {
-  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: clamp(32px, 5vw, 72px);
-  align-items: center;
-  margin-top: 22px;
-  padding: clamp(38px, 5vw, 72px) 0;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  gap: clamp(28px, 4vw, 64px);
+  align-items: start;
+  padding: clamp(48px, 6vw, 90px) 0;
 }
 .hero-copy {
   min-width: 0;
+  padding-top: clamp(4px, 1.5vw, 22px);
 }
 .animated-hero-word-window {
   display: inline-grid;
-  min-width: 3.55em;
+  width: 6.2em;
   vertical-align: bottom;
   overflow: hidden;
 }
@@ -271,27 +270,43 @@ small,
 }
 .hero .row {
   margin: 28px 0 12px;
-  gap: 20px;
+  gap: 10px;
+}
+.hero-trial-note {
+  color: var(--subtle);
+  font-size: 13px;
+}
+.hero-trial-note a {
+  color: var(--primary-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .workplace-tour {
   margin: 0;
   min-width: 0;
   display: grid;
-  gap: 0;
   padding: clamp(10px, 1.6vw, 18px);
-  background: #f0f4ec;
+  background: var(--card);
   border: 1px solid #cbd7c9;
-  border-radius: 12px;
-  color: #183626;
+  border-radius: 18px;
+  box-shadow: 0 16px 40px rgb(32 33 31 / 8%);
 }
-.workplace-tour-scroll {
-  width: min(100%, 660px);
-  min-width: 0;
-  perspective: 1200px;
+.market-tag {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
 }
-.scroll-video-motion {
-  transform-origin: center center;
-  will-change: transform;
+.market-tag svg {
+  width: 15px;
+  height: 15px;
 }
 .figure-label {
   font-size: 10px;
@@ -306,24 +321,31 @@ small,
   border-radius: 8px;
 }
 .workplace-tour figcaption {
-  display: grid;
-  gap: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 2px 2px 12px;
 }
 .workplace-tour figcaption strong {
-  font-size: clamp(20px, 2vw, 26px);
+  font-family: var(--font-outfit), ui-sans-serif, system-ui, sans-serif;
+  font-size: clamp(22px, 2vw, 28px);
+  font-weight: 550;
   letter-spacing: -0.04em;
 }
-.workplace-tour figcaption span,
 .tour-transcript p {
   font-size: 14px;
   line-height: 1.55;
   color: var(--subtle);
 }
-.tour-transcript {
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
+.market details.tour-transcript {
+  padding: 0;
+  border: 0;
 }
 .tour-transcript summary {
+  padding: 12px 2px 2px;
+  color: var(--primary-hover);
   font-size: 13px;
   font-weight: 550;
 }
@@ -413,12 +435,14 @@ small,
 .features {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 24px;
+  gap: 16px;
   margin: 30px 0 12px;
 }
 .features article {
-  border-top: 1px solid var(--border);
-  padding: 20px 0;
+  padding: clamp(18px, 2vw, 30px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 70%, transparent);
 }
 .features svg {
   color: var(--primary);
@@ -434,6 +458,26 @@ small,
 .market-section p:not(.eyebrow) {
   color: var(--subtle);
   max-width: 75ch;
+}
+.pricing-heading,
+.pricing-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.pricing-heading {
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin: 12px 0;
+}
+.pricing-heading :is(h1, h2) {
+  margin: 0;
+}
+.pricing-tags {
+  gap: 6px;
+}
+.pricing-tags .market-tag {
+  border: 1px solid color-mix(in srgb, var(--primary) 18%, var(--card));
 }
 .plan-picker {
   display: grid;
@@ -478,7 +522,8 @@ small,
 .plan-option-heading {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 .plan-radio-indicator {
   display: grid;
@@ -514,9 +559,10 @@ small,
 }
 .plan-price-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
-  margin-top: 24px;
+  gap: 0 5px;
+  margin-top: 14px;
 }
 .plan-price-line strong {
   margin: 0;
@@ -530,9 +576,7 @@ small,
   font-size: 12px;
 }
 .plan-employee-range {
-  margin-top: 5px;
-  color: var(--subtle);
-  font-size: 14px;
+  margin-top: 10px;
 }
 .plan-differences {
   display: flex;
@@ -1306,8 +1350,58 @@ td:first-child {
   .mobile-toggle {
     display: block;
   }
+  .market-header {
+    display: grid;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 44px 36px;
+    gap: 0 12px;
+    padding: 6px 12px 4px;
+  }
+  .market-header > .brand {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .market-header nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: center;
+    gap: clamp(14px, 2.5vw, 22px);
+    margin: 0;
+    font-size: 13px;
+  }
+  .market-header nav a {
+    white-space: nowrap;
+  }
+  .market-header-actions {
+    grid-column: 2;
+    grid-row: 1;
+    margin-left: 0;
+    gap: 12px;
+  }
+  .market-download {
+    min-height: 44px;
+    padding-left: 12px;
+    gap: 10px;
+    border-radius: 12px;
+    font-size: 13px;
+  }
+  .market-download span {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+  .market-contact-us,
+  .market-sign-in {
+    font-size: 13px;
+    white-space: nowrap;
+  }
   .hero {
+    grid-template-columns: minmax(0, 1fr);
     gap: 24px;
+  }
+  .hero-copy {
+    padding-top: 0;
   }
   .plan-picker {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1327,21 +1421,34 @@ td:first-child {
     min-height: 76px;
   }
 }
+@media (max-width: 740px) {
+  .plan-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 680px) {
   .market {
     padding: 0 12px;
   }
-  .hero,
   .features {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .hero {
     padding: 32px 0;
-    margin-top: 16px;
     gap: 28px;
   }
+  .hero h1 {
+    margin: 12px 0;
+    font-size: clamp(38px, 9vw, 50px);
+  }
+  .hero .row {
+    margin-top: 18px;
+  }
+  .hero .row .btn {
+    padding-inline: 10px;
+  }
   .features {
-    gap: 0;
+    gap: 10px;
   }
   .plan-picker {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1365,6 +1472,7 @@ td:first-child {
     grid-template-columns: 1fr auto;
     grid-template-rows: 44px 38px;
     height: auto;
+    gap: 0 8px;
     padding: 6px 10px 4px;
     border-radius: 15px;
   }

@@ -1,5 +1,6 @@
 'use client'
 
+import { DATA_SOURCE } from '@/lib/api/client'
 import { useShell } from './shell'
 import {
   useAllPayments,
@@ -11,7 +12,19 @@ import {
 } from '@/lib/api/hooks'
 import { type PlanId, type TenantStatus, type TicketStatus } from '@/lib/domain/types'
 import { Payments } from './workspace-admin'
-import { badge, Form, Grid, Heading, human, Metrics, Modal, Panel, Wait, waiting } from './work-ui'
+import {
+  badge,
+  Empty,
+  Form,
+  Grid,
+  Heading,
+  human,
+  Metrics,
+  Modal,
+  Panel,
+  Wait,
+  waiting,
+} from './work-ui'
 
 function Health() {
   const q = usePlatformHealth()
@@ -26,10 +39,23 @@ function Health() {
     </Panel>
   )
 }
+
 function Support() {
-  const tickets = useSupportTickets(),
-    grants = useSupportAccess(),
+  const liveMode = DATA_SOURCE === 'api'
+  const tickets = useSupportTickets(!liveMode),
+    grants = useSupportAccess(!liveMode),
     tenants = useTenants()
+
+  if (liveMode) {
+    return (
+      <Panel title="Support desk">
+        <Empty>
+          Support tickets and time-limited support access grants are not available in Nthawi API v1.
+        </Empty>
+      </Panel>
+    )
+  }
+
   if (waiting(tickets, grants, tenants)) return <Wait queries={[tickets, grants, tenants]} />
   return (
     <>
@@ -122,11 +148,13 @@ function Support() {
     </>
   )
 }
+
 export function Platform({ page }: { page: string }) {
+  const liveMode = DATA_SOURCE === 'api'
   const tenants = useTenants(),
     plans = usePlans(),
     pay = useAllPayments(),
-    tickets = useSupportTickets()
+    tickets = useSupportTickets(!liveMode)
   const { search } = useShell()
   if (page === 'support')
     return (
@@ -145,15 +173,14 @@ export function Platform({ page }: { page: string }) {
         <Health />
         <Panel title="Access policy">
           <p>
-            Platform operators manage customer accounts and billing. Attendance records remain
-            inside each organisation. Support access is time-limited and recorded in the support
-            desk.
+            Platform operators manage customer accounts and billing within the live access
+            directory. Confidential employee attendance records remain inside each organisation.
           </p>
         </Panel>
       </>
     )
-  if (waiting(tenants, plans, pay, tickets))
-    return <Wait queries={[tenants, plans, pay, tickets]} />
+  const queries = liveMode ? [tenants, plans, pay] : [tenants, plans, pay, tickets]
+  if (waiting(...queries)) return <Wait queries={queries} />
   const all = tenants.data!
   if (page === 'subscriptions')
     return (
@@ -180,7 +207,9 @@ export function Platform({ page }: { page: string }) {
               ['Organisations', all.length],
               ['Active', all.filter((t) => t.status === 'active').length],
               ['On trial', all.filter((t) => t.status === 'trial').length],
-              ['Open tickets', tickets.data!.filter((t) => t.status !== 'resolved').length],
+              ...(!liveMode
+                ? [['Open tickets', tickets.data!.filter((t) => t.status !== 'resolved').length] as [string, number]]
+                : []),
               [
                 'Payments to review',
                 pay.data!.filter((p) => p.status === 'awaiting_confirmation').length,

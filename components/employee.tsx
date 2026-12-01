@@ -3,8 +3,9 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import { MapPin, ScanLine } from 'lucide-react'
+import { DATA_SOURCE } from '@/lib/api/client'
 import { useMyAttendance, useMyCorrections, useMyWorkContext, useNow } from '@/lib/api/hooks'
-import type { CorrectionType } from '@/lib/domain/types'
+import type { AttendanceRecord, CorrectionType, Presence, VerificationStatus } from '@/lib/domain/types'
 import { isOvernight, resolveDay } from '@/lib/attendance/logic'
 import {
   addDays,
@@ -19,7 +20,6 @@ import {
 import { Clock, Pending } from './clock'
 import { CorrectionList } from './corrections'
 import {
-  Form,
   Grid,
   Heading,
   human,
@@ -29,13 +29,38 @@ import {
   Status,
   Wait,
   waiting,
+  Form,
 } from './work-ui'
 import { SignOut, useShell } from './shell'
+import { AccountSecurityPanel } from './account'
 import { Range } from './attendance-data'
 
+function serverPresence(record: AttendanceRecord | null): Presence {
+  if (!record?.checkIn) return 'none'
+  if (record.sessionStatus === 'COMPLETED' || record.checkOut) return 'checked_out'
+  if (record.sessionStatus === 'INCOMPLETE') return 'missing_checkout'
+  return 'working'
+}
+
+function serverVerification(record: AttendanceRecord | null): VerificationStatus | null {
+  const states = [record?.checkIn?.verification, record?.checkOut?.verification].filter(
+    (value): value is VerificationStatus => Boolean(value),
+  )
+  if (!states.length) return null
+  if (states.includes('pending_review')) return 'pending_review'
+  if (states.includes('corrected')) return 'corrected'
+  return 'verified'
+}
+
+function isRealCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+
 export function EmployeeApp({ page }: { page: string }) {
-  const { session } = useShell(),
-    work = useMyWorkContext(),
+  const { session, slug } = useShell(),
+    work = useMyWorkContext(slug),
     now = useNow(),
     tz = work.data?.organisation.timezone || 'Africa/Blantyre'
   const today = now ? localDate(now, tz) : '',
@@ -45,8 +70,8 @@ export function EmployeeApp({ page }: { page: string }) {
     from: today ? addDays(today, page === 'history' ? -29 : -1) : '',
     to: today,
   }
-  const records = useMyAttendance(today ? range : null),
-    cor = useMyCorrections()
+  const records = useMyAttendance(slug, today ? range : null),
+    cor = useMyCorrections(slug)
   if (waiting(work, records, cor) || !now) return <Wait queries={[work, records, cor]} />
   const ctx = work.data!,
     { employee: e, workplace, schedule: s } = ctx
@@ -58,17 +83,44 @@ export function EmployeeApp({ page }: { page: string }) {
       isOvernight(r.scheduledStart, r.scheduledEnd),
   )
   const record = prior || records.data!.find((r) => r.date === today) || null
-  const row = resolveDay({
-    date: record?.date || today,
-    now,
-    timezone: tz,
-    employee: e,
-    schedule: s,
-    record,
-    workplace: null,
-  })
+
+  const liveMode = DATA_SOURCE === 'api'
+  const row = liveMode
+    ? record
+      ? {
+          scheduledStart: record.scheduledStart,
+          scheduledEnd: record.scheduledEnd,
+          status: record.serverAttendanceStatus ?? 'not_due',
+          presence: serverPresence(record),
+          workedMinutes:
+            record.grossDurationSeconds !== null && record.grossDurationSeconds !== undefined
+              ? Math.round(record.grossDurationSeconds / 60)
+              : null,
+          verification: serverVerification(record),
+        }
+      : s && s.days.includes(weekdayOf(today))
+        ? {
+            scheduledStart: s.startTime,
+            scheduledEnd: s.endTime,
+            status: 'not_due' as const,
+            presence: 'none' as const,
+            workedMinutes: null,
+            verification: null,
+          }
+        : null
+    : resolveDay({
+        date: record?.date || today,
+        now,
+        timezone: tz,
+        employee: e,
+        schedule: s,
+        record,
+        workplace: null,
+      })
+
   const complete = Boolean(record?.checkOut),
     action = record?.checkIn ? 'check_out' : 'check_in'
+
   if (page === 'clock')
     return (
       <Clock work={ctx} complete={complete} action={action} shiftDate={record?.date || today} />
@@ -84,23 +136,7 @@ export function EmployeeApp({ page }: { page: string }) {
           <p>{e.email}</p>
           <Status value={e.status} />
         </Panel>
-        <Panel title="Contact details">
-          <Form
-            fields={[
-              { name: 'fullName', label: 'Full name', value: session.user.fullName },
-              {
-                name: 'phone',
-                label: 'Phone',
-                type: 'tel',
-                optional: true,
-                value: session.user.phone,
-              },
-            ]}
-            refresh={['session', 'my-work', 'employees']}
-            submit={(api, v) => api.updateProfile({ fullName: v.fullName, phone: v.phone })}
-            success="Profile updated"
-          />
-        </Panel>
+        <AccountSecurityPanel />
         <SignOut />
       </>
     )
@@ -146,27 +182,41 @@ export function EmployeeApp({ page }: { page: string }) {
           <div className="filters">
             <Range {...range} today={today} setRange={setRange} />
           </div>
+          {liveMode && (
+            <p className="caption">
+              Durations show gross elapsed hours without unpaid break deductions. Past ranges list
+              materialised shifts only.
+            </p>
+          )}
           <Grid
             headers={[
               'Date',
               'Check-in',
               'Check-out',
-              'Hours',
+              liveMode ? 'Gross elapsed hours' : 'Hours',
               'Verification',
               'Original in / out',
             ]}
             rows={[...records.data!]
               .sort((a, b) => b.date.localeCompare(a.date))
               .map((r) => {
-                const day = resolveDay({
-                  employee: e,
-                  schedule: s,
-                  record: r,
-                  workplace: null,
-                  now,
-                  timezone: tz,
-                  date: r.date,
-                })
+                const day = liveMode
+                  ? {
+                      workedMinutes:
+                        r.grossDurationSeconds !== null && r.grossDurationSeconds !== undefined
+                          ? Math.round(r.grossDurationSeconds / 60)
+                          : null,
+                      verification: serverVerification(r) ?? r.serverAttendanceStatus ?? null,
+                    }
+                  : resolveDay({
+                      employee: e,
+                      schedule: s,
+                      record: r,
+                      workplace: null,
+                      now,
+                      timezone: tz,
+                      date: r.date,
+                    })
                 return [
                   r.date,
                   formatTime(r.checkIn?.at, tz),
@@ -224,6 +274,7 @@ export function EmployeeApp({ page }: { page: string }) {
                     name: 'reason',
                     label: 'Reason',
                     type: 'textarea',
+                    maxLength: 2000,
                   },
                   {
                     name: 'supportingInfo',
@@ -231,21 +282,31 @@ export function EmployeeApp({ page }: { page: string }) {
                     label: 'Supporting details',
                     type: 'textarea',
                     optional: true,
+                    maxLength: 2000,
                   },
                 ]}
-                validate={(v) =>
-                  !v.proposedCheckIn && !v.proposedCheckOut
-                    ? 'Enter at least one proposed time.'
-                    : undefined
-                }
+                validate={(v) => {
+                  if (!isRealCalendarDate(v.date)) {
+                    return 'Enter a valid shift calendar date.'
+                  }
+                  if (!v.proposedCheckIn && !v.proposedCheckOut) {
+                    return 'Enter at least one proposed time.'
+                  }
+                  if (v.reason.length < 5 || v.reason.length > 2000) {
+                    return 'Reason must be between 5 and 2000 characters.'
+                  }
+                  if (v.supportingInfo && v.supportingInfo.length > 2000) {
+                    return 'Supporting details must be 2000 characters or fewer.'
+                  }
+                }}
                 submit={(api, v) =>
-                  api.createCorrection({
+                  api.createCorrection(slug, {
                     date: v.date,
                     type: v.type as CorrectionType,
                     reason: v.reason,
                     proposedCheckIn: v.proposedCheckIn || undefined,
                     proposedCheckOut: v.proposedCheckOut || undefined,
-                    supportingInfo: v.supportingInfo,
+                    supportingInfo: v.supportingInfo || undefined,
                   })
                 }
                 done={done}
@@ -291,7 +352,10 @@ export function EmployeeApp({ page }: { page: string }) {
       <Metrics
         items={[
           ['Check-in', formatTime(record?.checkIn?.at, tz)],
-          ['Recorded hours', formatDuration(row?.workedMinutes)],
+          [
+            liveMode ? 'Gross elapsed hours' : 'Recorded hours',
+            formatDuration(row?.workedMinutes),
+          ],
         ]}
       />
       <Link className="text-link" href="/employee/history">

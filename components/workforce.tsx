@@ -2,7 +2,14 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import { useCorrections } from '@/lib/api/hooks'
+import {
+  useCorrections,
+  useEmployees,
+  useSchedules,
+  useWorkplaces,
+} from '@/lib/api/hooks'
+import { DATA_SOURCE } from '@/lib/api/client'
+import { useApiAction } from '@/lib/api/hooks'
 import { WEEKDAY_LABELS, WEEK_ORDER, formatDuration } from '@/lib/time'
 import { summarise } from '@/lib/attendance/logic'
 import { useShell } from './shell'
@@ -27,29 +34,239 @@ import { EmployeeForm, ScheduleForm, WorkplaceForm } from './workforce-forms'
 import { Boundary, Poster } from './workplace-location'
 import { CorrectionList } from './corrections'
 
+function ShareActivationLink({ slug, employeeId }: { slug: string; employeeId: string }) {
+  const { run, pending } = useApiAction()
+  const [link, setLink] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  return (
+    <Modal label="Share activation link" title="Shareable employee activation link">
+      {() => (
+        <div className="form">
+          <p>
+            Generate a 48-hour activation link to share directly with this employee. Generating a new
+            link revokes any earlier pending link.
+          </p>
+          {link ? (
+            <>
+              <label className="field">
+                Activation link
+                <input type="text" readOnly value={link} />
+              </label>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn outline"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(link)
+                      setCopied(true)
+                    } catch {
+                      setCopied(false)
+                    }
+                  }}
+                >
+                  {copied ? 'Copied' : 'Copy link'}
+                </button>
+              </div>
+              <small>
+                Existing Nthawi users can accept this link with their current password. New users
+                should use an email invitation.
+              </small>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={pending}
+              onClick={async () => {
+                setCopied(false)
+                const result = await run((api) => api.createEmployeeActivationLink(slug, employeeId))
+                if (result.ok) setLink(result.data.activationLink)
+              }}
+            >
+              {pending ? 'Generating…' : 'Generate activation link'}
+            </button>
+          )}
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function WorkplacesList({
+  link,
+}: {
+  link: (href: string, text: string) => Cell
+}) {
+  const { slug } = useShell()
+  const workplacesQuery = useWorkplaces(slug)
+  const employeesQuery = useEmployees(slug)
+  if (waiting(workplacesQuery, employeesQuery)) {
+    return <Wait queries={[workplacesQuery, employeesQuery]} />
+  }
+  const workplaces = workplacesQuery.data!
+  const employees = employeesQuery.data!
+  return (
+    <>
+      <Heading
+        title="Workplaces"
+        note="Manage locations and the codes your team uses to register a shift."
+      >
+        <Modal label="Add workplace">{(done) => <WorkplaceForm done={done} />}</Modal>
+      </Heading>
+      <Panel title="Workplace directory">
+        <Grid
+          headers={['Workplace', 'Address', 'Employees', 'Geofence', 'Status']}
+          rows={workplaces.map((w) => [
+            link(`workplaces/${w.id}`, w.name),
+            w.address,
+            employees.filter((e) => e.workplaceId === w.id && e.status !== 'deactivated').length,
+            w.geofenceEnabled ? `${w.radiusMeters} m` : 'Disabled',
+            badge(w.status),
+          ])}
+        />
+      </Panel>
+    </>
+  )
+}
+
+function SchedulesList() {
+  const { slug } = useShell()
+  const schedulesQuery = useSchedules(slug)
+  const employeesQuery = useEmployees(slug)
+  if (waiting(schedulesQuery, employeesQuery)) {
+    return <Wait queries={[schedulesQuery, employeesQuery]} />
+  }
+  const schedules = schedulesQuery.data!
+  const employees = employeesQuery.data!
+  return (
+    <>
+      <Heading
+        title="Work schedules"
+        note="Times use the organisation’s timezone. Assign employees from their profiles."
+      >
+        <Modal label="Add schedule">{(done) => <ScheduleForm done={done} />}</Modal>
+      </Heading>
+      <Panel title="Weekly schedule">
+        <Grid
+          headers={[
+            'Schedule',
+            ...WEEK_ORDER.map((d) => WEEKDAY_LABELS[d]),
+            'Grace / break',
+            'Employees',
+            'Actions',
+          ]}
+          rows={schedules.map((s) => [
+            s.name,
+            ...WEEK_ORDER.map((d) => (s.days.includes(d) ? `${s.startTime}–${s.endTime}` : '—')),
+            `${s.flexible ? 'Flexible' : s.graceMinutes + ' min'} / ${s.breakMinutes} min`,
+            employees.filter((e) => e.scheduleId === s.id).length,
+            {
+              text: s.name,
+              view: (
+                <div className="row">
+                  <Modal label="Edit" title={`Edit ${s.name}`}>
+                    {(done) => <ScheduleForm done={done} schedule={s} />}
+                  </Modal>
+                  <Action
+                    label="Delete"
+                    confirm={`Delete ${s.name}? Assigned schedules must be reassigned first.`}
+                    refresh={['schedules']}
+                    submit={(api) => api.deleteSchedule(slug, s.id)}
+                  />
+                </div>
+              ),
+            },
+          ])}
+        />
+      </Panel>
+    </>
+  )
+}
+
 export function Workforce({ page, id }: { page: string; id?: string }) {
   const { base, owner, slug, search } = useShell(),
-    book = useDayBook(id ? 30 : 1),
-    cor = useCorrections(id && page === 'employees' ? slug : null)
-  const [status, setStatus] = useState(''),
+    [status, setStatus] = useState(''),
     [wp, setWp] = useState(''),
     [role, setRole] = useState('')
-  if (waiting(...book.queries) || (id && page === 'employees' && waiting(cor)))
+
+  const link = (href: string, text: string): Cell => ({
+    text,
+    view: (
+      <Link className="text-link" href={`${base}/${href}`}>
+        {text}
+      </Link>
+    ),
+  })
+
+  if (!id && page === 'workplaces') return <WorkplacesList link={link} />
+  if (!id && page === 'schedules') return <SchedulesList />
+
+  return (
+    <WorkforceWithAttendance
+      page={page}
+      id={id}
+      base={base}
+      owner={owner}
+      slug={slug}
+      search={search}
+      status={status}
+      setStatus={setStatus}
+      wp={wp}
+      setWp={setWp}
+      role={role}
+      setRole={setRole}
+      link={link}
+    />
+  )
+}
+
+function WorkforceWithAttendance({
+  page,
+  id,
+  base,
+  owner,
+  slug,
+  search,
+  status,
+  setStatus,
+  wp,
+  setWp,
+  role,
+  setRole,
+  link,
+}: {
+  page: string
+  id?: string
+  base: string
+  owner: boolean
+  slug: string
+  search: string
+  status: string
+  setStatus: (v: string) => void
+  wp: string
+  setWp: (v: string) => void
+  role: string
+  setRole: (v: string) => void
+  link: (href: string, text: string) => Cell
+}) {
+  const book = useDayBook(id ? 30 : 1, false, {
+      ...(id && page === 'employees' ? { employeeId: id } : {}),
+      ...(id && page === 'workplaces' ? { workplaceId: id } : {}),
+    }),
+    cor = useCorrections(id && page === 'employees' ? slug : null)
+
+  if (waiting(...book.queries) || (id && page === 'employees' && waiting(cor))) {
     return <Wait queries={[...book.queries, cor]} />
+  }
   const employees = book.employees.data!,
     workplaces = book.workplaces.data!,
     schedules = book.schedules.data!
-  const supply = { workplaces, schedules },
-    link = (href: string, text: string): Cell => ({
-      text,
-      view: (
-        <Link className="text-link" href={`${base}/${href}`}>
-          {text}
-        </Link>
-      ),
-    })
+  const supply = { workplaces, schedules }
+
   if (id && page === 'employees') {
-    const e = employees.find((e) => e.id === id)
+    const e = employees.find((item) => item.id === id)
     if (!e) return <Empty>Employee not found in this workspace.</Empty>
     const history = book.rows.filter((r) => r.employee.id === id),
       s = summarise(history)
@@ -75,7 +292,7 @@ export function Workforce({ page, id }: { page: string; id?: string }) {
             <dt>Workplace</dt>
             <dd>{workplaces.find((w) => w.id === e.workplaceId)?.name || 'Unassigned'}</dd>
             <dt>Schedule</dt>
-            <dd>{schedules.find((s) => s.id === e.scheduleId)?.name || 'Unassigned'}</dd>
+            <dd>{schedules.find((sch) => sch.id === e.scheduleId)?.name || 'Unassigned'}</dd>
           </dl>
         </Panel>
         <Panel title="Account access">
@@ -91,20 +308,34 @@ export function Workforce({ page, id }: { page: string; id?: string }) {
                 submit={(api) => api.setEmployeeActive(slug, id, e.status === 'deactivated')}
               />
               {e.status === 'invited' && (
-                <Action
-                  label="Renew invitation"
-                  refresh={['employees']}
-                  submit={(api) => api.resendInvitation(slug, id)}
-                />
+                <>
+                  <Action
+                    label="Renew invitation"
+                    confirm="Send a fresh email invitation? Any previous pending invitation link will stop working."
+                    refresh={['employees']}
+                    submit={(api) => api.resendInvitation(slug, id)}
+                  />
+                  <ShareActivationLink slug={slug} employeeId={id} />
+                </>
               )}
             </div>
           )}
         </Panel>
         <Metrics
           items={[
-            ['Completed hours · 30 days', formatDuration(s.workedMinutes)],
+            [
+              DATA_SOURCE === 'api' ? 'Gross elapsed hours · 30 days' : 'Completed hours · 30 days',
+              formatDuration(
+                DATA_SOURCE === 'api'
+                  ? history.reduce((sum, item) => sum + (item.workedMinutes ?? 0), 0)
+                  : s.workedMinutes,
+              ),
+            ],
             ['Late arrivals', s.late],
-            ['Missing check-outs', s.missingCheckout],
+            [
+              DATA_SOURCE === 'api' ? 'Incomplete check-outs' : 'Missing check-outs',
+              s.missingCheckout,
+            ],
           ]}
         />
         <Panel title="Attendance history">
@@ -119,15 +350,18 @@ export function Workforce({ page, id }: { page: string; id?: string }) {
       </>
     )
   }
+
   if (id && page === 'workplaces') {
-    const w = workplaces.find((w) => w.id === id)
+    const w = workplaces.find((item) => item.id === id)
     if (!w) return <Empty>Workplace not found.</Empty>
     return (
       <>
         <Heading title={w.name} note={w.address}>
-          <Modal label="Edit workplace">
-            {(done) => <WorkplaceForm workplace={w} done={done} />}
-          </Modal>
+          {owner && (
+            <Modal label="Edit workplace">
+              {(done) => <WorkplaceForm workplace={w} done={done} />}
+            </Modal>
+          )}
         </Heading>
         <Panel title="Location and boundary">
           <Boundary point={w} />
@@ -151,73 +385,7 @@ export function Workforce({ page, id }: { page: string; id?: string }) {
       </>
     )
   }
-  if (page === 'workplaces')
-    return (
-      <>
-        <Heading
-          title="Workplaces"
-          note="Manage locations and the codes your team uses to register a shift."
-        >
-          <Modal label="Add workplace">{(done) => <WorkplaceForm done={done} />}</Modal>
-        </Heading>
-        <Panel title="Workplace directory">
-          <Grid
-            headers={['Workplace', 'Address', 'Employees', 'Geofence', 'Status']}
-            rows={workplaces.map((w) => [
-              link(`workplaces/${w.id}`, w.name),
-              w.address,
-              employees.filter((e) => e.workplaceId === w.id && e.status !== 'deactivated').length,
-              w.geofenceEnabled ? `${w.radiusMeters} m` : 'Disabled',
-              badge(w.status),
-            ])}
-          />
-        </Panel>
-      </>
-    )
-  if (page === 'schedules')
-    return (
-      <>
-        <Heading
-          title="Work schedules"
-          note="Times use the organisation’s timezone. Assign employees from their profiles."
-        >
-          <Modal label="Add schedule">{(done) => <ScheduleForm done={done} />}</Modal>
-        </Heading>
-        <Panel title="Weekly schedule">
-          <Grid
-            headers={[
-              'Schedule',
-              ...WEEK_ORDER.map((d) => WEEKDAY_LABELS[d]),
-              'Grace / break',
-              'Employees',
-              'Actions',
-            ]}
-            rows={schedules.map((s) => [
-              s.name,
-              ...WEEK_ORDER.map((d) => (s.days.includes(d) ? `${s.startTime}–${s.endTime}` : '—')),
-              `${s.flexible ? 'Flexible' : s.graceMinutes + ' min'} / ${s.breakMinutes} min`,
-              employees.filter((e) => e.scheduleId === s.id).length,
-              {
-                text: s.name,
-                view: (
-                  <div className="row">
-                    <Modal label="Edit" title={`Edit ${s.name}`}>
-                      {(done) => <ScheduleForm done={done} schedule={s} />}
-                    </Modal>
-                    <Action
-                      label="Delete"
-                      confirm={`Delete ${s.name}? Assigned schedules must be reassigned first.`}
-                      refresh={['schedules']}
-                      submit={(api) => api.deleteSchedule(slug, s.id)}
-                    />
-                  </div>
-                ),
-              },
-            ])}
-          />
-        </Panel>
-      </>
-    )
+
   return (
     <>
       <Heading

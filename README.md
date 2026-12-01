@@ -8,6 +8,7 @@ Use Node 20.19+ and the pinned pnpm version:
 
 ```sh
 corepack pnpm install --frozen-lockfile
+Copy-Item .env.example .env.local
 corepack pnpm dev
 ```
 
@@ -21,10 +22,11 @@ The landing page includes a self-hosted, 63-second workplace tour with English c
 
 | Configuration at build time | Behaviour |
 |---|---|
-| Development, no API URL | Labelled, role-switchable sample application. Sample changes survive reloads in the same tab on the same day. No messages or money are sent. |
-| `NEXT_PUBLIC_WORKSURE_API_URL=https://…` | All reads and writes use the configured HTTP service. No fixture fallback on error. |
-| Production, no API URL | Public site and published prices work; account and workspace operations explain that the service is not connected. The preview route is unavailable. |
-| `NEXT_PUBLIC_WORKSURE_DEMO=true` | Explicit demonstration build if no API URL is set. Never use for a live customer deployment. |
+| `NEXT_PUBLIC_NTHAWI_DATA_MODE=demo` | Development-only fictional sample adapter. The Playwright suite selects this mode explicitly. |
+| `NEXT_PUBLIC_NTHAWI_DATA_MODE=live` (default) | Uses the Contract v1 typed HTTP client. Unintegrated UI domain adapters show an explicit unavailable state and never fall back to fixtures. |
+| `NEXT_PUBLIC_NTHAWI_API_BASE_URL=/api/v1` (default) | Browser requests use the same-origin Next.js API proxy. Set server-only `NTHAWI_API_ORIGIN=http://localhost:3001` to target a local backend. |
+| `NEXT_PUBLIC_NTHAWI_API_BASE_URL=http://localhost:3001/api/v1` | Optional direct local development; set backend `APP_ORIGIN` to the frontend origin. Prefer the same-origin proxy outside local development. |
+| `NEXT_PUBLIC_NTHAWI_DATA_MODE=disabled` | Disables both the live domain adapter and sample fixtures. |
 
 Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC_MAP_STYLE_URL`. Set a commercially licensed MapLibre style URL for production maps. Without it, workplace coordinates and radius remain available. Camera, location and service worker require HTTPS or localhost.
 
@@ -33,7 +35,7 @@ Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC
 | Brief item | Implementation |
 |---|---|
 | 1. Public research | [Research and design decisions](docs/design.md) |
-| 2. Design system | Local variable Inter, original mark, paper/ink tokens, semantic states, typography and responsive rules in `app/globals.css`, `app/worksure.css`, `app/fonts/` |
+| 2. Design system | Local fonts, forest-green clock mark, paper/ink tokens, semantic states, typography and responsive rules in `public/nthawi.svg`, `app/globals.css`, `app/nthawi.css`, `app/fonts/` |
 | 3–4. Role architecture and shells | `lib/navigation.ts`, `components/shell.tsx`; tenant switcher, collapsible navigation, mobile drawer, employee bottom navigation |
 | 5–6. Owner and supervisor | `/workspace/[slug]/dashboard`, workforce directories, profiles, workplace posters and maps, schedules, records, timesheets, reviews, notifications, settings and help; supervisors have workplace-scoped data and actions |
 | 7. Employee PWA | `/employee/home`, `/employee/clock`, `/employee/history`, `/employee/schedule`, `/employee/profile`; manifest, icons, public-only offline fallback |
@@ -43,7 +45,7 @@ Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC
 | 11. Reports and subscriptions | Period, employee and workplace summaries, filtered CSVs, configurable MK pricing, manual payment submission and operator confirmation |
 | 12. Marketing | `/` and `/pricing`: product figure, verification, audience, process, packages, FAQ and support |
 | 13. Reusable components | `components/work-ui.tsx`, `components/ui/`, `components/workforce-forms.tsx`, `components/attendance-data.tsx`, `components/corrections.tsx` |
-| 14. Backend integration | [Integration contract and outstanding services](docs/api-contract.md), `lib/domain/types.ts`, `lib/api/contract.ts`, `lib/api/http.ts` |
+| 14. Backend integration | [Phase 22.1 assessment and module gaps](docs/api-v1-integration-assessment.md), [authoritative v1 contract](docs/contracts/v1/api-contract.md), `lib/api/http.ts` |
 | 15. Testing and handoff | [QA guide](docs/testing.md), `tests/workflows.spec.ts`, Playwright, lint, typecheck and production build |
 
 No authentication server, database, email sender, payment processor or production tenant is provisioned by this frontend.

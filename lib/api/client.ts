@@ -1,37 +1,47 @@
-import type { WorkSureApi } from './contract'
+import type { NthawiApi } from './contract'
 import { ApiError } from './errors'
+import { createApiClient } from './http'
+import { createLiveApi } from './live'
 
-const API_URL = process.env.NEXT_PUBLIC_WORKSURE_API_URL || null
-
-/**
- * Sample data is a development aid. It is on while developing, and off in
- * production builds unless NEXT_PUBLIC_WORKSURE_DEMO is explicitly "true".
- * The comparison is written inline so production bundles drop the fixtures.
- */
-const DEMO_ENABLED = process.env.NEXT_PUBLIC_WORKSURE_DEMO === 'true'
+const DATA_MODE = process.env.NEXT_PUBLIC_NTHAWI_DATA_MODE ?? 'live'
+const DEMO_ENABLED = process.env.NODE_ENV !== 'production' && DATA_MODE === 'demo'
+const API_BASE_URL = process.env.NEXT_PUBLIC_NTHAWI_API_BASE_URL?.trim() || '/api/v1'
 
 export type DataSource = 'api' | 'sample' | 'none'
 
-export const DATA_SOURCE: DataSource = API_URL ? 'api' : DEMO_ENABLED ? 'sample' : 'none'
+/** Live is the default. The demo adapter only loads when a development build opts into it. */
+export const DATA_SOURCE: DataSource = DEMO_ENABLED
+  ? 'sample'
+  : DATA_MODE === 'disabled'
+    ? 'none'
+    : 'api'
 
-/** Every call fails with `not_configured`, so screens show an honest error state. */
-const unavailable = new Proxy({} as WorkSureApi, {
-  get: (_target, key) => key === 'then' ? undefined : async () => {
-    throw new ApiError('not_configured')
-  },
+const disabledApi = new Proxy({} as NthawiApi, {
+  get: (_target, key) =>
+    key === 'then'
+      ? undefined
+      : async () => {
+          throw new ApiError('not_configured')
+        },
 })
 
-let instance: Promise<WorkSureApi> | undefined
+let domainApi: Promise<NthawiApi> | undefined
+let httpClient: ReturnType<typeof createApiClient> | undefined
 
-export function getApi(): Promise<WorkSureApi> {
-  if (!instance) {
-    if (API_URL) {
-      instance = import('./http').then((module) => module.createHttpApi(API_URL))
-    } else if (process.env.NEXT_PUBLIC_WORKSURE_DEMO === 'true') {
-      instance = import('@/lib/dev-fixtures/adapter').then((module) => module.createSampleApi())
-    } else {
-      instance = Promise.resolve(unavailable)
-    }
+/** Shared domain API boundary. Never falls back to fixtures in live mode. */
+export function getApi(): Promise<NthawiApi> {
+  if (!domainApi) {
+    domainApi = DEMO_ENABLED
+      ? import('@/lib/dev-fixtures/adapter').then((module) => module.createSampleApi())
+      : DATA_SOURCE === 'none'
+        ? Promise.resolve(disabledApi)
+        : Promise.resolve(createLiveApi())
   }
-  return instance
+  return domainApi
+}
+
+/** Contract-typed HTTP transport for Contract v1 API services. */
+export function getApiClient() {
+  if (!httpClient) httpClient = createApiClient({ baseUrl: API_BASE_URL })
+  return httpClient
 }

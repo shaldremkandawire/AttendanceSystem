@@ -6,9 +6,12 @@ import { useState } from 'react'
 import useSWR from 'swr'
 import { ArrowRight } from 'lucide-react'
 import { Brand } from './brand'
-import { Form, Wait, type FieldSpec } from './work-ui'
+import { Form, Modal, Panel, Wait, type FieldSpec } from './work-ui'
 import { DATA_SOURCE, getApi } from '@/lib/api/client'
+import { isUnauthenticatedError, ApiHttpError } from '@/lib/api/errors'
 import { clearCache } from '@/lib/api/hooks'
+import { useAuthSession } from '@/lib/api/session'
+import { pendingKeysForSignOut } from '@/lib/attendance/drafts'
 import { home } from '@/lib/navigation'
 
 const titles: Record<string, string> = {
@@ -20,30 +23,93 @@ const titles: Record<string, string> = {
   invitation: 'Accept your invitation',
   preview: 'Choose a preview role',
 }
+
+const AUTH_TOKEN_PATTERN = /^[a-zA-Z0-9_-]{43}$/
+const INVITE_TOKEN_PATTERN = /^[0-9a-f-]{36}\.[MS][\w-]{43}$/
+
 export function Account({ mode, token }: { mode: string; token: string }) {
-  const router = useRouter(),
-    [message, setMessage] = useState('')
+  const router = useRouter()
+  const auth = useAuthSession()
+  const [message, setMessage] = useState('')
+
+  const trimmedToken = token.trim()
+  const liveTokenError =
+    DATA_SOURCE === 'api' && trimmedToken
+      ? mode === 'invitation'
+        ? !INVITE_TOKEN_PATTERN.test(trimmedToken)
+          ? 'This invitation link is invalid or incomplete. Ask your employer for a fresh link.'
+          : ''
+        : mode === 'activate' || mode === 'reset-password'
+          ? !AUTH_TOKEN_PATTERN.test(trimmedToken)
+            ? 'This verification link is invalid or incomplete. Request a new link to continue.'
+            : ''
+          : ''
+      : ''
+
   const invite = useSWR(
-    mode === 'invitation' && token ? ['invite', token] : null,
-    async () => (await getApi()).getInvitation(token),
+    mode === 'invitation' && trimmedToken && !liveTokenError ? ['invite', trimmedToken] : null,
+    async () => (await getApi()).getInvitation(trimmedToken),
     { shouldRetryOnError: false },
   )
+
   const fields: FieldSpec[] = []
-  if (mode === 'register')
+  if (mode === 'register') {
     fields.push(
-      { name: 'organisationName', label: 'Organisation name' },
-      { name: 'fullName', label: 'Your full name' },
+      {
+        name: 'organisationName',
+        label: 'Organisation name',
+        optional: true,
+        maxLength: 120,
+        hint: 'Optional. Leave blank if you will join an existing organisation later.',
+      },
+      { name: 'fullName', label: 'Your full name', maxLength: 120 },
     )
-  if (['sign-in', 'register', 'forgot-password'].includes(mode))
-    fields.push({ name: 'email', label: 'Email address', type: 'email' })
-  if (mode !== 'forgot-password')
+  }
+  if (['sign-in', 'register', 'forgot-password'].includes(mode)) {
+    fields.push({
+      name: 'email',
+      label: 'Email address',
+      type: 'email',
+      maxLength: 254,
+      autoComplete: 'email',
+    })
+  }
+  if (mode !== 'forgot-password') {
+    const isSignIn = mode === 'sign-in'
     fields.push({
       name: 'password',
-      label: mode === 'sign-in' ? 'Password' : 'New password',
+      label: isSignIn
+        ? 'Password'
+        : mode === 'invitation' && trimmedToken.includes('.S')
+          ? 'Your existing password'
+          : 'New password',
       type: 'password',
-      min: mode === 'sign-in' ? 1 : 8,
+      min: isSignIn ? 1 : 12,
+      maxLength: 128,
+      autoComplete: isSignIn ? 'current-password' : 'new-password',
+      hint: isSignIn
+        ? undefined
+        : mode === 'invitation' && trimmedToken.includes('.S')
+          ? 'Shared activation links verify your existing active Nthawi account password (12–128 characters).'
+          : 'Use 12 to 128 characters.',
     })
+  }
+  if (mode === 'sign-in' && DATA_SOURCE === 'api') {
+    fields.push({
+      name: 'otp',
+      label: 'Authenticator code (platform admins)',
+      optional: true,
+      inputMode: 'numeric',
+      pattern: '\\d{6}',
+      maxLength: 6,
+      autoComplete: 'one-time-code',
+      hint: '6-digit TOTP code required for platform administrator sign-in.',
+    })
+  }
+
   const needsToken = ['activate', 'invitation', 'reset-password'].includes(mode)
+  const passwordMin = mode === 'sign-in' ? 1 : 12
+
   return (
     <div className="account-page">
       <Brand />
@@ -61,11 +127,12 @@ export function Account({ mode, token }: { mode: string; token: string }) {
                 className="role-choice"
                 key={id}
                 onClick={async () => {
-                  if (process.env.NEXT_PUBLIC_WORKSURE_DEMO !== 'true') return
+                  if (DATA_SOURCE !== 'sample') return
                   const { PERSONAS, setPersona } = await import('@/lib/dev-fixtures/persona')
-                  const p = PERSONAS.find((p) => p.id === id)!
+                  const p = PERSONAS.find((item) => item.id === id)!
                   await clearCache()
                   setPersona(p.id)
+                  await auth.refresh()
                   router.push(p.home)
                 }}
               >
@@ -95,19 +162,41 @@ export function Account({ mode, token }: { mode: string; token: string }) {
               Go to sign in →
             </Link>
           </div>
-        ) : needsToken && !token ? (
+        ) : needsToken && !trimmedToken ? (
           <p role="alert">Open the complete link from your email to continue.</p>
+        ) : liveTokenError ? (
+          <p role="alert">{liveTokenError}</p>
         ) : mode === 'invitation' && !invite.data ? (
-          <Wait queries={[invite]} />
+          invite.error ? (
+            <div className="notice" role="alert">
+              <strong>Invitation unavailable</strong>
+              <p>This invitation link is invalid, expired, or has already been used.</p>
+              <Link className="text-link" href="/sign-in">
+                Go to sign in →
+              </Link>
+            </div>
+          ) : (
+            <Wait queries={[invite]} />
+          )
         ) : (
           <>
+            {mode === 'sign-in' && auth.status === 'authenticated' && auth.session && (
+              <div className="notice">
+                <strong>Signed in as {auth.session.user.fullName}</strong>
+                <p>
+                  <Link className="text-link" href={home(auth.session, auth.selectedOrgSlug)}>
+                    Continue to your workspace →
+                  </Link>
+                </p>
+              </div>
+            )}
             {invite.data && (
               <p>
                 {invite.data.fullName}, join {invite.data.organisationName} as {invite.data.role}.
               </p>
             )}
             {mode === 'register' && (
-              <p>Start your 30-day trial, then set up your first workplace.</p>
+              <p>Start your 30-day trial, then check your email to activate your account.</p>
             )}
             {DATA_SOURCE !== 'api' && (
               <p className="notice">
@@ -132,27 +221,71 @@ export function Account({ mode, token }: { mode: string; token: string }) {
                       ? 'Send recovery link'
                       : 'Continue'
               }
+              validate={(v) => {
+                if (mode === 'register') {
+                  if (v.fullName.length < 2 || v.fullName.length > 120) {
+                    return 'Full name must be between 2 and 120 characters.'
+                  }
+                  if (
+                    v.organisationName &&
+                    (v.organisationName.length < 2 || v.organisationName.length > 120)
+                  ) {
+                    return 'Organisation name must be between 2 and 120 characters.'
+                  }
+                }
+                if (mode !== 'forgot-password') {
+                  if (v.password.length < passwordMin || v.password.length > 128) {
+                    return mode === 'sign-in'
+                      ? 'Password must be between 1 and 128 characters.'
+                      : 'Password must be between 12 and 128 characters.'
+                  }
+                }
+                if (mode === 'sign-in' && v.otp && !/^\d{6}$/.test(v.otp)) {
+                  return 'Authenticator code must be exactly 6 digits.'
+                }
+              }}
               submit={async (api, v) => {
                 if (mode === 'sign-in') {
-                  const s = await api.signIn({ email: v.email, password: v.password })
-                  await clearCache()
-                  router.replace(home(s))
+                  try {
+                    const session = await api.signIn({
+                      email: v.email,
+                      password: v.password,
+                      ...(v.otp ? { otp: v.otp } : {}),
+                    })
+                    await auth.setAuthenticated(session)
+                    router.replace(home(session))
+                  } catch (error) {
+                    if (isUnauthenticatedError(error) && !v.otp) {
+                      throw new ApiHttpError(
+                        'UNAUTHENTICATED',
+                        401,
+                        'Check your email and password. Platform administrators must also enter a current 6-digit authenticator code.',
+                      )
+                    }
+                    throw error
+                  }
                 } else if (mode === 'register') {
-                  const r = await api.registerOrganisation({
+                  const res = await api.registerOrganisation({
                     fullName: v.fullName,
-                    organisationName: v.organisationName,
+                    organisationName: v.organisationName || undefined,
                     email: v.email,
                     password: v.password,
                   })
-                  await clearCache()
-                  router.replace(`/workspace/${encodeURIComponent(r.organisationSlug)}/onboarding`)
+                  if (res && typeof res === 'object' && 'organisationSlug' in res && res.organisationSlug) {
+                    await clearCache()
+                    router.replace(`/workspace/${encodeURIComponent(res.organisationSlug)}/onboarding`)
+                  } else {
+                    setMessage(
+                      'Check your inbox. If this address is eligible, we sent an activation link to complete setup before you sign in.',
+                    )
+                  }
                 } else if (mode === 'forgot-password') {
                   await api.requestPasswordReset({ email: v.email })
                   setMessage(
                     'If that email matches an account, check your inbox for recovery instructions.',
                   )
                 } else {
-                  const input = { token, password: v.password }
+                  const input = { token: trimmedToken, password: v.password }
                   if (mode === 'activate') await api.activateAccount(input)
                   else if (mode === 'invitation') await api.acceptInvitation(input)
                   else await api.resetPassword(input)
@@ -174,5 +307,86 @@ export function Account({ mode, token }: { mode: string; token: string }) {
         </div>
       </main>
     </div>
+  )
+}
+
+export function AccountSecurityPanel() {
+  const auth = useAuthSession()
+  const session = auth.session
+  if (!session) return null
+  return (
+    <Panel title="Your account">
+      <Form
+        fields={[
+          { name: 'fullName', label: 'Full name', value: session.user.fullName, maxLength: 120 },
+          {
+            name: 'phone',
+            label: 'Phone',
+            type: 'tel',
+            optional: true,
+            maxLength: 40,
+            value: session.user.phone,
+          },
+        ]}
+        validate={(v) => {
+          if (v.fullName.length < 2 || v.fullName.length > 120) {
+            return 'Full name must be between 2 and 120 characters.'
+          }
+          if (v.phone && v.phone.length > 40) {
+            return 'Phone number must be 40 characters or fewer.'
+          }
+        }}
+        submit={(api, v) =>
+          api.updateProfile({
+            fullName: v.fullName,
+            phone: v.phone || undefined,
+          })
+        }
+        refresh={['session', 'my-work', 'employees']}
+        success="Profile updated"
+      />
+      <hr />
+      <div className="row">
+        <Modal label="Deactivate account" title="Deactivate your Nthawi account">
+          {(close) => (
+            <Form
+              fields={[
+                {
+                  name: 'confirm',
+                  type: 'checkbox',
+                  label:
+                    'I confirm that I want to deactivate my account and revoke all active sessions.',
+                },
+                {
+                  name: 'password',
+                  type: 'password',
+                  label: 'Current password',
+                  min: 1,
+                  maxLength: 128,
+                  autoComplete: 'current-password',
+                },
+              ]}
+              validate={(v) => {
+                if (v.confirm !== 'on') {
+                  return 'Confirm account deactivation before continuing.'
+                }
+                if (!v.password) return 'Enter your current password.'
+              }}
+              button="Deactivate account"
+              submit={async (api, v) => {
+                await api.deactivateAccount(v.password)
+                for (const key of pendingKeysForSignOut(session)) {
+                  localStorage.removeItem(key)
+                }
+                await auth.clearAuthenticated()
+                close()
+                // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+                window.location.assign('/sign-in')
+              }}
+            />
+          )}
+        </Modal>
+      </div>
+    </Panel>
   )
 }

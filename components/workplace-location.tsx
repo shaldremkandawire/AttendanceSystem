@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import Image from 'next/image'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import type { Workplace, WorkplaceInput } from '@/lib/domain/types'
+import { getIssuedPin } from '@/lib/api/ephemeral-pins'
 import { MAP_STYLE_URL } from '@/lib/config/map'
 import { circlePolygon } from '@/lib/geo'
 import { Action, Panel } from './work-ui'
@@ -12,12 +13,12 @@ import { useShell } from './shell'
 export function Boundary({
   point,
 }: {
-  point: Pick<WorkplaceInput, 'latitude' | 'longitude' | 'radiusMeters'>
+  point: Pick<WorkplaceInput, 'latitude' | 'longitude' | 'radiusMeters' | 'maxAccuracyMetres'>
 }) {
   const ref = useRef<HTMLDivElement>(null),
     [show, setShow] = useState(false),
     [failed, setFailed] = useState(false)
-  const { latitude, longitude, radiusMeters } = point
+  const { latitude, longitude, radiusMeters, maxAccuracyMetres } = point
   useEffect(() => {
     if (!show || !ref.current || !MAP_STYLE_URL) return
     let disposed = false,
@@ -62,6 +63,7 @@ export function Boundary({
       <p>
         <strong>{radiusMeters} m boundary</strong> around {latitude.toFixed(5)},{' '}
         {longitude.toFixed(5)}
+        {maxAccuracyMetres ? ` · max GPS uncertainty ${maxAccuracyMetres} m` : ''}
       </p>
       {MAP_STYLE_URL && (
         <button className="text-link" onClick={() => setShow(!show)}>
@@ -94,6 +96,7 @@ export function Poster({ workplace: w }: { workplace: Workplace }) {
     }
   }, [token])
   if (!w.credentials) return null
+  const visiblePin = getIssuedPin(w.id, w.credentials.updatedAt) ?? w.credentials.pin
   return (
     <Panel title="Workplace credentials">
       <div className="poster" data-poster>
@@ -135,15 +138,36 @@ export function Poster({ workplace: w }: { workplace: Workplace }) {
       </div>
       <details>
         <summary>Manage workplace PIN</summary>
-        <p>
-          Current PIN: <strong>{w.credentials.pin}</strong>
-        </p>
-        <Action
-          label="Regenerate PIN"
-          confirm="Replace the existing PIN? Employees will need the new one."
-          refresh={['workplaces']}
-          submit={(api) => api.regenerateWorkplaceCredential(slug, w.id, 'pin')}
-        />
+        {visiblePin ? (
+          <>
+            <p>
+              Current PIN: <strong>{visiblePin}</strong>
+            </p>
+            <p className="caption">
+              Record this 5-digit PIN now. For security, the API only returns the PIN when a
+              workplace is created or credentials are rotated.
+            </p>
+          </>
+        ) : (
+          <p>
+            Workplace PIN is hidden after creation for security. Rotate the PIN to issue a new
+            5-digit code.
+          </p>
+        )}
+        <div className="row">
+          <Action
+            label="Regenerate PIN"
+            confirm="Replace the existing PIN? Employees will need the new one."
+            refresh={['workplaces']}
+            submit={(api) => api.regenerateWorkplaceCredential(slug, w.id, 'pin')}
+          />
+          <Action
+            label="Regenerate QR and PIN"
+            confirm="Replace both the printed QR poster and the 5-digit workplace PIN?"
+            refresh={['workplaces']}
+            submit={(api) => api.regenerateWorkplaceCredential(slug, w.id, 'both')}
+          />
+        </div>
       </details>
     </Panel>
   )

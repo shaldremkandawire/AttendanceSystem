@@ -1,12 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // Emit a literal even when the optional env var is absent. This lets the
-  // bundler eliminate the sample data import from real deployments.
-  env: {
-    NEXT_PUBLIC_WORKSURE_DEMO: process.env.NEXT_PUBLIC_WORKSURE_API_URL
-      ? 'false'
-      : (process.env.NEXT_PUBLIC_WORKSURE_DEMO ?? String(process.env.NODE_ENV === 'development')),
-  },
+  // Playwright can use a separate output directory without competing with an open dev server.
+  distDir: process.env.NTHAWI_NEXT_DIST_DIR ?? '.next',
   images: {
     unoptimized: true,
   },

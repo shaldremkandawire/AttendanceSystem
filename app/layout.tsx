@@ -6,6 +6,8 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SITE } from '@/lib/config/site'
 import { Connectivity } from '@/components/connectivity'
+import { ScrollReveals } from '@/components/ui/scroll-reveals'
+import { SessionProvider } from '@/lib/api/session'
 
 import './globals.css'
 
@@ -32,8 +34,8 @@ export const metadata: Metadata = {
   applicationName: SITE.name,
   generator: 'v0.app',
   icons: {
-    icon: [{ url: '/worksure.svg', type: 'image/svg+xml' }],
-    apple: '/worksure-192.png',
+    icon: [{ url: '/nthawi.svg', type: 'image/svg+xml', sizes: 'any' }],
+    apple: '/apple-icon.png',
   },
   appleWebApp: {
     capable: true,
@@ -57,13 +59,21 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${outfit.variable} bg-background`}>
+    <html
+      lang="en"
+      className={`${inter.variable} ${outfit.variable} bg-background`}
+      suppressHydrationWarning
+    >
       <body className="font-sans antialiased">
         <a href="#content" className="skip-link">
           Skip to content
         </a>
         <Connectivity />
-        <TooltipProvider>{children}</TooltipProvider>
+        <TooltipProvider>
+          <SessionProvider>
+            <ScrollReveals>{children}</ScrollReveals>
+          </SessionProvider>
+        </TooltipProvider>
         <Toaster theme="light" position="top-center" />
         {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>

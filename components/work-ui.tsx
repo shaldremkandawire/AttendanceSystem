@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import {
@@ -14,9 +14,9 @@ import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Check, CircleAlert, CircleDashed, FileSearch } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { ApiError, describeError } from '@/lib/api/errors'
+import { ApiError, describeError, isUnauthenticatedError } from '@/lib/api/errors'
 import { useApiAction } from '@/lib/api/hooks'
-import type { WorkSureApi } from '@/lib/api/contract'
+import type { NthawiApi } from '@/lib/api/contract'
 import { downloadCsv } from '@/lib/csv'
 
 export const human = (value: string) =>
@@ -36,12 +36,13 @@ export function Status({ value }: { value?: string | null }) {
     'late',
     'pending_review',
     'pending',
+    'trialing',
     'missed_checkout',
     'missing_checkout',
     'awaiting_confirmation',
     'not_checked_in',
   ].includes(value)
-  const bad = ['absent', 'rejected', 'suspended', 'outage'].includes(value)
+  const bad = ['absent', 'rejected', 'suspended', 'outage', 'expired', 'cancelled'].includes(value)
   const Icon = good ? Check : warn || bad ? CircleAlert : CircleDashed
   return (
     <span className={`status ${good ? 'good' : bad ? 'bad' : warn ? 'warn' : ''}`}>
@@ -101,12 +102,12 @@ type Query = { data: unknown; error?: unknown; mutate: () => Promise<unknown> }
 export function Wait({ queries }: { queries: Query[] }) {
   const failed = queries.find((q) => q.error)
   if (failed) {
-    const { title, description, code } = describeError(failed.error)
+    const { title, description } = describeError(failed.error)
     return (
       <div className="notice" role="alert">
         <strong>{title}</strong>
         <p>{description}</p>
-        {code === 'unauthenticated' ? (
+        {isUnauthenticatedError(failed.error) ? (
           <Link href="/sign-in">Sign in</Link>
         ) : (
           <button className="btn outline" onClick={() => void failed.mutate()}>
@@ -204,13 +205,17 @@ export type FieldSpec = {
   optional?: boolean
   min?: number | string
   max?: number | string
+  maxLength?: number
   step?: number | string
   pattern?: string
+  inputMode?: InputHTMLAttributes<HTMLInputElement>['inputMode']
+  autoComplete?: string
+  readOnly?: boolean
   hint?: string
   group?: string
 }
 export type Values = Record<string, string>
-type Submit = (api: WorkSureApi, values: Values) => Promise<unknown>
+type Submit = (api: NthawiApi, values: Values) => Promise<unknown>
 export function Form({
   fields,
   submit,
@@ -259,7 +264,13 @@ export function Form({
                 ))}
               </select>
             ) : f.type === 'textarea' ? (
-              <textarea {...inputProps} required={!f.optional} defaultValue={f.value} />
+              <textarea
+                {...inputProps}
+                required={!f.optional}
+                defaultValue={f.value}
+                maxLength={f.maxLength}
+                readOnly={f.readOnly}
+              />
             ) : (
               <input
                 {...inputProps}
@@ -268,8 +279,12 @@ export function Form({
                 required={!f.optional}
                 min={f.min}
                 max={f.max}
+                maxLength={f.maxLength}
                 step={f.step}
                 pattern={f.pattern}
+                inputMode={f.inputMode}
+                autoComplete={f.autoComplete}
+                readOnly={f.readOnly}
                 minLength={f.type === 'password' ? Number(f.min || 1) : undefined}
               />
             )}
@@ -345,7 +360,7 @@ export function Action({
   confirm,
 }: {
   label: string
-  submit: (api: WorkSureApi) => Promise<unknown>
+  submit: (api: NthawiApi) => Promise<unknown>
   refresh: string[]
   confirm?: string
 }) {

@@ -1,8 +1,8 @@
 /**
  * Development only. Stands in for authentication while no sign-in service is
  * connected: the chosen sample role is kept in a session cookie and read by
- * the sample data adapter. Nothing here is reachable from a production build
- * unless NEXT_PUBLIC_WORKSURE_DEMO is explicitly enabled.
+ * the sample data adapter. The application loads this module only when the
+ * development data mode is explicitly set to `demo`.
  */
 export type PersonaId = 'owner' | 'supervisor' | 'employee' | 'platform'
 
@@ -37,7 +37,7 @@ export const PERSONAS: { id: PersonaId; role: string; name: string; description:
   },
 ]
 
-const COOKIE = 'worksure_sample_persona'
+const COOKIE = 'nthawi_sample_persona'
 
 export function getPersona(): PersonaId | null {
   if (typeof document === 'undefined') return null

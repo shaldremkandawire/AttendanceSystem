@@ -29,7 +29,9 @@ import {
   Users,
 } from 'lucide-react'
 import { Brand } from './brand'
-import { clearCache, useApiAction, useSession } from '@/lib/api/hooks'
+import { pendingKeysForSignOut } from '@/lib/attendance/drafts'
+import { clearCache, useApiAction, useNotifications } from '@/lib/api/hooks'
+import { useAuthSession } from '@/lib/api/session'
 import { DATA_SOURCE } from '@/lib/api/client'
 import {
   employeeNav,
@@ -43,7 +45,7 @@ import {
 import { QuickActions } from './quick-actions'
 import type { Membership, Session } from '@/lib/domain/types'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Wait, waiting } from './work-ui'
+import { describeError } from '@/lib/api/errors'
 
 type Context = {
   session: Session
@@ -85,14 +87,13 @@ const icons = {
 export function SignOut() {
   const { run, pending } = useApiAction()
   const { session } = useShell()
+  const auth = useAuthSession()
   return (
     <button
       className="btn outline"
       disabled={pending}
       onClick={async () => {
-        const drafts = Object.keys(localStorage).filter(
-          (k) => k.startsWith('worksure.pending:') && k.endsWith(`:${session.user.id}`),
-        )
+        const drafts = pendingKeysForSignOut(session)
         if (
           drafts.length &&
           !window.confirm(
@@ -102,6 +103,7 @@ export function SignOut() {
           return
         if ((await run((api) => api.signOut())).ok) {
           for (const key of drafts) localStorage.removeItem(key)
+          await auth.clearAuthenticated()
           await clearCache()
           // Drop all mounted tenant state and in-flight reads at the session boundary.
           // eslint-disable-next-line @next/next/no-location-assign-relative-destination
@@ -114,6 +116,7 @@ export function SignOut() {
     </button>
   )
 }
+
 export function Shell({
   area,
   slug = '',
@@ -123,21 +126,49 @@ export function Shell({
   slug?: string
   children: ReactNode
 }) {
-  const query = useSession(),
+  const auth = useAuthSession(),
     router = useRouter(),
     path = usePathname(),
     params = useSearchParams()
   const [collapsed, setCollapsed] = useState(false),
     [drawer, setDrawer] = useState(false)
-  if (waiting(query))
+
+  const workspaceAccessSlug =
+    area === 'workspace' &&
+    auth.status === 'authenticated' &&
+    auth.session?.memberships.some((m) => m.organisationSlug === slug && m.role !== 'employee')
+      ? slug
+      : null
+  const notificationsQuery = useNotifications(workspaceAccessSlug)
+  const unreadNotifications = (notificationsQuery.data ?? []).filter((n) => !n.readAt).length
+
+  if (auth.status === 'loading') {
     return (
       <main className="gate">
         <Brand />
-        <Wait queries={[query]} />
+        <div role="status" className="loading">
+          Verifying your session…
+        </div>
       </main>
     )
-  const session = query.data
-  if (!session)
+  }
+
+  if (auth.status === 'unavailable') {
+    const { title, description } = describeError(auth.error)
+    return (
+      <main className="gate">
+        <Brand />
+        <h1>{title}</h1>
+        <p>{description}</p>
+        <button className="btn primary" onClick={() => void auth.refresh()}>
+          Try again
+        </button>
+      </main>
+    )
+  }
+
+  const session = auth.session
+  if (!session) {
     return (
       <main className="gate">
         <Brand />
@@ -147,29 +178,38 @@ export function Shell({
         </Link>
       </main>
     )
+  }
+
+  const employeeMemberships = session.memberships.filter((m) => m.employeeId)
   const member =
     area === 'employee'
-      ? session.memberships.find((m) => m.employeeId)
+      ? (employeeMemberships.find((m) => m.organisationSlug === auth.selectedOrgSlug) ??
+        employeeMemberships[0])
       : session.memberships.find((m) => m.organisationSlug === slug)
+  const effectiveSlug = area === 'employee' ? (member?.organisationSlug ?? '') : slug
   const owner = member?.role === 'owner'
-  const base = area === 'workspace' ? `/workspace/${encodeURIComponent(slug)}` : `/${area}`
+  const base =
+    area === 'workspace' ? `/workspace/${encodeURIComponent(effectiveSlug)}` : `/${area}`
   const sub = path.slice(base.length + 1)
+
   if (
     (area === 'workspace' &&
       (!member || member.role === 'employee' || (!owner && ownerOnly.has(sub.split('/')[0])))) ||
     (area === 'platform' && !session.platformAdmin) ||
     (area === 'employee' && !member?.employeeId)
-  )
+  ) {
     return (
       <main className="gate">
         <Brand />
         <h1>Access is restricted</h1>
         <p>Your account does not have access to this page.</p>
-        <Link className="btn primary" href={home(session)}>
+        <Link className="btn primary" href={home(session, auth.selectedOrgSlug)}>
           My workspace
         </Link>
       </main>
     )
+  }
+
   const entries =
     area === 'employee'
       ? employeeNav
@@ -180,6 +220,7 @@ export function Shell({
     entries.find(([, url]) => sub === url || sub.startsWith(url + '/'))?.[2] ||
     (sub === 'clock' ? 'Time clock' : sub === 'onboarding' ? 'Workspace setup' : 'Corrections')
   const name = member?.organisationName || 'Platform operations'
+
   function menuLink([, url, label]: NavEntry) {
     const Icon = icons[url]
     return (
@@ -196,33 +237,37 @@ export function Shell({
       </Link>
     )
   }
+
   const groups = new Map<string, NavEntry[]>()
   for (const entry of entries) {
     const group = groups.get(entry[0]) || []
     group.push(entry)
     groups.set(entry[0], group)
   }
+
+  const workspaceMemberships = session.memberships.filter((m) => m.role !== 'employee')
   const orgSwitch = (
     <label className="switcher">
       Workspace
       <select
         aria-label="Switch organisation"
-        value={slug}
-        onChange={(e) => {
+        value={effectiveSlug}
+        onChange={async (e) => {
+          const nextSlug = e.target.value
           setDrawer(false)
-          router.push(`/workspace/${encodeURIComponent(e.target.value)}/dashboard`)
+          await auth.selectOrganisation(nextSlug)
+          router.push(`/workspace/${encodeURIComponent(nextSlug)}/dashboard`)
         }}
       >
-        {session.memberships
-          .filter((m) => m.role !== 'employee')
-          .map((m) => (
-            <option key={m.organisationId} value={m.organisationSlug}>
-              {m.organisationName}
-            </option>
-          ))}
+        {workspaceMemberships.map((m) => (
+          <option key={m.organisationId} value={m.organisationSlug}>
+            {m.organisationName}
+          </option>
+        ))}
       </select>
     </label>
   )
+
   const sidebar = (
     <>
       <Brand />
@@ -246,9 +291,17 @@ export function Shell({
       </nav>
     </>
   )
+
   return (
     <ShellContext.Provider
-      value={{ session, member, slug, base, owner, search: params.get('q')?.trim() || '' }}
+      value={{
+        session,
+        member,
+        slug: effectiveSlug,
+        base,
+        owner,
+        search: params.get('q')?.trim() || '',
+      }}
     >
       <div
         className={area === 'employee' ? 'employee-shell' : `shell ${collapsed ? 'collapsed' : ''}`}
@@ -282,6 +335,17 @@ export function Shell({
               </>
             )}
             <div className="row top-actions">
+              {area === 'workspace' && (
+                <Link
+                  href={`${base}/notifications`}
+                  className="quick-trigger"
+                  aria-label={`Notifications (${unreadNotifications} unread)`}
+                  title="Notifications"
+                >
+                  <Bell size={16} />
+                  {unreadNotifications > 0 && <span>{unreadNotifications}</span>}
+                </Link>
+              )}
               <QuickActions
                 key={`${base}:${sub}`}
                 area={area}
@@ -301,6 +365,40 @@ export function Shell({
                 <div>
                   <strong>{session.user.fullName}</strong>
                   <small>{session.user.email}</small>
+                  {area === 'employee' && employeeMemberships.length > 1 && (
+                    <label className="field">
+                      Organisation
+                      <select
+                        aria-label="Switch employee organisation"
+                        value={effectiveSlug}
+                        onChange={(e) => void auth.selectOrganisation(e.target.value)}
+                      >
+                        {employeeMemberships.map((m) => (
+                          <option key={m.organisationId} value={m.organisationSlug}>
+                            {m.organisationName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {area !== 'employee' && employeeMemberships.length > 0 && (
+                    <Link className="text-link" href="/employee/home">
+                      Employee clock →
+                    </Link>
+                  )}
+                  {area === 'employee' && workspaceMemberships.length > 0 && (
+                    <Link
+                      className="text-link"
+                      href={`/workspace/${encodeURIComponent(workspaceMemberships[0].organisationSlug)}/dashboard`}
+                    >
+                      Manager workspace →
+                    </Link>
+                  )}
+                  {DATA_SOURCE === 'api' && !session.platformAdmin && (
+                    <Link className="text-link" href="/workspaces">
+                      All organisations →
+                    </Link>
+                  )}
                   <SignOut />
                 </div>
               </details>

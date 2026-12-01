@@ -1,129 +1,225 @@
-import type { WorkSureApi } from './contract'
-import { ApiError, type ApiErrorCode } from './errors'
+import type { components, paths } from '@/docs/contracts/v1/api-types'
 
-const REQUEST_TIMEOUT_MS = 20_000
+import { ApiHttpError, type ApiHttpErrorCode, httpErrorCopy, readApiError } from './errors'
 
-const STATUS_CODES: Record<number, ApiErrorCode> = {
-  400: 'validation',
-  401: 'unauthenticated',
-  403: 'forbidden',
-  404: 'not_found',
-  409: 'conflict',
-  422: 'validation',
-  429: 'rate_limited',
-  501: 'not_available',
+type ApiPrefix = '/api/v1'
+const DEFAULT_TIMEOUT_MS = 20_000
+const WRITE_METHODS = new Set(['post', 'put', 'patch', 'delete'])
+
+type ContractPath = Extract<keyof paths, string>
+type StripApiPrefix<Path extends string> = Path extends `${ApiPrefix}${infer Rest}` ? Rest : never
+
+/** A route path relative to the configured `/api/v1` base URL. */
+export type ApiPath = StripApiPrefix<ContractPath>
+export type ApiMethod = 'get' | 'post' | 'put' | 'patch' | 'delete'
+type ContractPathFor<Path extends ApiPath> = Extract<ContractPath, `${ApiPrefix}${Path}`>
+type MethodFor<Path extends ApiPath> = Extract<keyof paths[ContractPathFor<Path>], ApiMethod>
+type OperationFor<Path extends ApiPath, Method extends MethodFor<Path>> = NonNullable<
+  paths[ContractPathFor<Path>][Method]
+>
+
+type ParameterGroup<Operation, Group extends 'path' | 'query'> = Operation extends {
+  parameters?: infer Parameters
+}
+  ? Group extends keyof NonNullable<Parameters>
+    ? NonNullable<Parameters>[Group]
+    : never
+  : never
+
+type RequestBody<Operation> = Operation extends { requestBody: { content: infer Content } }
+  ? 'application/json' extends keyof Content
+    ? Content['application/json']
+    : never
+  : never
+
+type PathOptions<Operation> = [ParameterGroup<Operation, 'path'>] extends [never]
+  ? { pathParams?: never }
+  : { pathParams: ParameterGroup<Operation, 'path'> }
+
+type QueryOptions<Operation> = [ParameterGroup<Operation, 'query'>] extends [never]
+  ? { query?: never }
+  : { query: ParameterGroup<Operation, 'query'> }
+
+type BodyOptions<Operation> = [RequestBody<Operation>] extends [never]
+  ? { body?: never }
+  : { body: RequestBody<Operation> }
+
+export type ApiRequestOptions<Operation> = PathOptions<Operation> &
+  QueryOptions<Operation> &
+  BodyOptions<Operation> & {
+    headers?: HeadersInit
+    signal?: AbortSignal
+    /** Per-request override; defaults to 20 seconds. */
+    timeoutMs?: number
+  }
+
+type ContentResult<Content> = keyof Content extends never
+  ? undefined
+  : {
+      [MediaType in keyof Content]: MediaType extends 'text/csv'
+        ? Blob
+        : Content[MediaType]
+    }[keyof Content]
+type ResponseResult<Response> = Response extends { content?: infer Content }
+  ? [NonNullable<Content>] extends [never]
+    ? undefined
+    : ContentResult<NonNullable<Content>>
+  : undefined
+type SuccessfulResponse<Operation> = Operation extends { responses: infer Responses }
+  ? {
+      [Status in keyof Responses]: Status extends `2${string}`
+        ? ResponseResult<Responses[Status]>
+        : never
+    }[keyof Responses]
+  : never
+
+export interface ApiClientOptions {
+  /** Defaults to the same-origin `/api/v1` proxy. May be an absolute local API URL in development. */
+  baseUrl?: string
+  timeoutMs?: number
+  fetcher?: typeof fetch
 }
 
-/**
- * HTTP implementation of the contract. Authentication is a secure, HTTP-only
- * session cookie set by the API, so no token is ever readable by scripts.
- * Error bodies are expected as `{ message?: string, fields?: Record<string,string> }`.
- */
-export function createHttpApi(baseUrl: string): WorkSureApi {
-  const root = baseUrl.replace(/\/$/, '')
+function normalizeBaseUrl(baseUrl: string) {
+  const normalized = baseUrl.trim().replace(/\/+$/, '')
+  if (!normalized || normalized.includes('?') || normalized.includes('#')) {
+    throw new TypeError('The API base URL must be a path or an absolute URL without query or fragment.')
+  }
+  if (normalized.startsWith('/')) return normalized
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    let response: Response
-    try {
-      response = await fetch(`${root}${path}`, {
-        method,
-        credentials: 'include',
-        cache: 'no-store',
-        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      })
-    } catch (error) {
-      const timedOut = error instanceof DOMException && error.name === 'TimeoutError'
-      throw new ApiError(timedOut ? 'timeout' : 'network')
+  const url = new URL(normalized)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new TypeError('The API base URL must use HTTP or HTTPS and must not contain credentials.')
+  }
+  return url.toString().replace(/\/$/, '')
+}
+
+function fillPath(path: string, pathParams?: Record<string, unknown>) {
+  return path.replace(/\{([^}]+)\}/g, (_match, key: string) => {
+    const value = pathParams?.[key]
+    if (value === undefined || value === null) throw new TypeError(`Missing path parameter: ${key}`)
+    return encodeURIComponent(String(value))
+  })
+}
+
+function appendQuery(url: URL, query?: Record<string, unknown>) {
+  if (!query) return
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null) continue
+    const values = Array.isArray(value) ? value : [value]
+    for (const item of values) {
+      if (item !== undefined && item !== null) url.searchParams.append(key, String(item))
     }
+  }
+}
 
-    if (response.status === 204) return undefined as T
-    const payload = await response.json().catch(() => null)
-    if (!response.ok) {
-      throw new ApiError(
-        STATUS_CODES[response.status] ?? 'server',
-        typeof payload?.message === 'string' ? payload.message : undefined,
-        payload?.fields,
+function buildUrl(baseUrl: string, path: string, pathParams?: Record<string, unknown>, query?: Record<string, unknown>) {
+  const relativeUrl = `${baseUrl}${fillPath(path, pathParams)}`
+  const url = new URL(relativeUrl, baseUrl.startsWith('/') ? 'http://nthawi.local' : undefined)
+  appendQuery(url, query)
+  return baseUrl.startsWith('/') ? `${url.pathname}${url.search}` : url.toString()
+}
+
+function isJsonMediaType(mediaType: string) {
+  return mediaType === 'application/json' || mediaType.endsWith('+json')
+}
+
+async function parseHttpError(response: Response): Promise<ApiHttpError> {
+  const payload = await readApiError(response)
+  const code: ApiHttpErrorCode = payload?.error.code ?? httpErrorCopy.forStatus(response.status).code
+  const message = payload?.error.message ?? httpErrorCopy[code].description
+  return new ApiHttpError(code, response.status, message, response.headers.get('x-request-id') ?? undefined)
+}
+
+async function parseSuccess(response: Response): Promise<unknown> {
+  const buffer = await response.arrayBuffer()
+  if (buffer.byteLength === 0) return undefined
+
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (contentType === 'text/csv') return new Blob([buffer], { type: response.headers.get('content-type') ?? contentType })
+
+  const text = new TextDecoder().decode(buffer)
+  if (isJsonMediaType(contentType) || !contentType) {
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new ApiHttpError(
+        'INVALID_RESPONSE',
+        response.status,
+        httpErrorCopy.INVALID_RESPONSE.description,
+        response.headers.get('x-request-id') ?? undefined,
       )
     }
-    return payload as T
   }
-
-  const get = <T>(path: string) => request<T>('GET', path)
-  const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {})
-  const put = <T>(path: string, body: unknown) => request<T>('PUT', path, body)
-  const patch = <T>(path: string, body: unknown) => request<T>('PATCH', path, body)
-  const remove = <T>(path: string) => request<T>('DELETE', path)
-
-  const org = (slug: string) => `/organisations/${encodeURIComponent(slug)}`
-  const range = (query: { from: string; to: string }) => `from=${query.from}&to=${query.to}`
-
-  return {
-    getSession: () =>
-      get<Awaited<ReturnType<WorkSureApi['getSession']>>>('/session').catch((error) => {
-        if (error instanceof ApiError && error.code === 'unauthenticated') return null
-        throw error
-      }),
-    signIn: (input) => post('/session', input),
-    signOut: () => remove('/session'),
-    registerOrganisation: (input) => post('/registrations', input),
-    requestPasswordReset: (input) => post('/password-resets', input),
-    resetPassword: (input) => put(`/password-resets/${encodeURIComponent(input.token)}`, input),
-    activateAccount: (input) => post('/activations', input),
-    getInvitation: (token) => get(`/invitations/${encodeURIComponent(token)}`),
-    acceptInvitation: (input) => post(`/invitations/${encodeURIComponent(input.token)}/accept`, input),
-    updateProfile: (input) => patch('/me', input),
-    listPlans: () => get('/plans'),
-
-    getOrganisation: (slug) => get(org(slug)),
-    updateOrganisation: (slug, input) => patch(org(slug), input),
-    setOnboardingStep: (slug, step) => patch(`${org(slug)}/onboarding`, { step }),
-
-    listEmployees: (slug) => get(`${org(slug)}/employees`),
-    createEmployee: (slug, input) => post(`${org(slug)}/employees`, input),
-    updateEmployee: (slug, id, input) => put(`${org(slug)}/employees/${id}`, input),
-    setEmployeeActive: (slug, id, active) =>
-      patch(`${org(slug)}/employees/${id}/status`, { active }),
-    resendInvitation: (slug, id) => post(`${org(slug)}/employees/${id}/invitation`),
-
-    listWorkplaces: (slug) => get(`${org(slug)}/workplaces`),
-    createWorkplace: (slug, input) => post(`${org(slug)}/workplaces`, input),
-    updateWorkplace: (slug, id, input) => put(`${org(slug)}/workplaces/${id}`, input),
-    regenerateWorkplaceCredential: (slug, id, credential) =>
-      post(`${org(slug)}/workplaces/${id}/credentials/${credential}`),
-
-    listSchedules: (slug) => get(`${org(slug)}/schedules`),
-    createSchedule: (slug, input) => post(`${org(slug)}/schedules`, input),
-    updateSchedule: (slug, id, input) => put(`${org(slug)}/schedules/${id}`, input),
-    deleteSchedule: (slug, id) => remove(`${org(slug)}/schedules/${id}`),
-
-    listAttendance: (slug, query) => get(`${org(slug)}/attendance?${range(query)}`),
-    listAttendanceAttempts: (slug, query) => get(`${org(slug)}/attendance-attempts?${range(query)}`),
-    listCorrections: (slug) => get(`${org(slug)}/corrections`),
-    reviewCorrection: (slug, id, review) => post(`${org(slug)}/corrections/${id}/review`, review),
-
-    listNotifications: (slug) => get(`${org(slug)}/notifications`),
-    markNotificationsRead: (slug, ids) => post(`${org(slug)}/notifications/read`, { ids }),
-
-    getSubscription: (slug) => get(`${org(slug)}/subscription`),
-    listPayments: (slug) => get(`${org(slug)}/payments`),
-    submitPayment: (slug, input) => post(`${org(slug)}/payments`, input),
-
-    getMyWorkContext: () => get('/me/work'),
-    listMyAttendance: (query) => get(`/me/attendance?${range(query)}`),
-    submitAttendance: (input) => post('/me/attendance', input),
-    listMyCorrections: () => get('/me/corrections'),
-    createCorrection: (input) => post('/me/corrections', input),
-
-    listTenants: () => get('/platform/organisations'),
-    updateTenant: (id, input) => patch(`/platform/organisations/${id}`, input),
-    listAllPayments: () => get('/platform/payments'),
-    reviewPayment: (id, decision) => post(`/platform/payments/${id}/review`, { decision }),
-    listSupportTickets: () => get('/platform/tickets'),
-    updateSupportTicket: (id, status) => patch(`/platform/tickets/${id}`, { status }),
-    listSupportAccess: () => get('/platform/support-access'),
-    requestSupportAccess: (input) => post('/platform/support-access', input),
-    getPlatformHealth: () => get('/platform/health'),
-  }
+  if (contentType.startsWith('text/')) return text
+  return new Blob([buffer], { type: response.headers.get('content-type') ?? contentType })
 }
+
+export function createApiClient({
+  baseUrl = '/api/v1',
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  fetcher = globalThis.fetch,
+}: ApiClientOptions = {}) {
+  const root = normalizeBaseUrl(baseUrl)
+
+  async function request<Path extends ApiPath, Method extends MethodFor<Path>>(
+    path: Path,
+    method: Method,
+    options: ApiRequestOptions<OperationFor<Path, Method>>,
+  ): Promise<SuccessfulResponse<OperationFor<Path, Method>>> {
+    const url = buildUrl(
+      root,
+      path,
+      options.pathParams as Record<string, unknown> | undefined,
+      options.query as Record<string, unknown> | undefined,
+    )
+    const headers = new Headers(options.headers)
+    const body = options.body
+
+    if (body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+    if (WRITE_METHODS.has(method)) headers.set('X-Nthawi-Request', '1')
+
+    const controller = new AbortController()
+    let timedOut = false
+    const callerSignal = options.signal
+    const abortFromCaller = () => controller.abort(callerSignal?.reason)
+    if (callerSignal?.aborted) abortFromCaller()
+    else callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new DOMException('The API request timed out.', 'TimeoutError'))
+    }, Math.max(1, options.timeoutMs ?? timeoutMs))
+
+    try {
+      const response = await fetcher(url, {
+        method: method.toUpperCase(),
+        credentials: 'include',
+        cache: 'no-store',
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+      })
+
+      // Error status must win before content type or body format is inspected.
+      if (!response.ok) throw await parseHttpError(response)
+      return (await parseSuccess(response)) as SuccessfulResponse<OperationFor<Path, Method>>
+    } catch (error) {
+      if (error instanceof ApiHttpError) throw error
+      if (timedOut) {
+        throw new ApiHttpError('TIMEOUT', null, httpErrorCopy.TIMEOUT.description)
+      }
+      if (callerSignal?.aborted) {
+        throw new ApiHttpError('ABORTED', null, httpErrorCopy.ABORTED.description)
+      }
+      throw new ApiHttpError('NETWORK_ERROR', null, httpErrorCopy.NETWORK_ERROR.description)
+    } finally {
+      clearTimeout(timer)
+      callerSignal?.removeEventListener('abort', abortFromCaller)
+    }
+  }
+
+  return { request }
+}
+
+export type ContractErrorEnvelope = components['schemas']['ApiErrorResponse']

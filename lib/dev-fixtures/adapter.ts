@@ -5,7 +5,7 @@
  * without a backend. Account services are deliberately not simulated.
  */
 import { isOvernight, resolveDay } from '@/lib/attendance/logic'
-import type { WorkSureApi } from '@/lib/api/contract'
+import type { NthawiApi } from '@/lib/api/contract'
 import { ApiError } from '@/lib/api/errors'
 import { DEFAULT_PLANS } from '@/lib/config/plans'
 import type {
@@ -43,13 +43,13 @@ function randomToken(length = 22) {
   return Array.from(values, (value) => alphabet[value % alphabet.length]).join('')
 }
 
-export function createSampleApi(): WorkSureApi {
+export function createSampleApi(): NthawiApi {
   // A tab-scoped preview survives reloads during setup. Never used by the HTTP adapter.
-  const key = `worksure.sample.v1:${localDate(new Date(), 'Africa/Blantyre')}`
+  const key = `nthawi.sample.v1:${localDate(new Date(), 'Africa/Blantyre')}`
   let store: Store = createStore()
   try {
     const saved = sessionStorage.getItem(key)
-    if(saved) store = JSON.parse(saved)
+    if (saved) store = JSON.parse(saved)
   } catch { /* Storage may be disabled. The preview still works in memory. */ }
   const nextId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`
   const failedPins: number[] = []
@@ -116,7 +116,7 @@ export function createSampleApi(): WorkSureApi {
     if (!membership) throw new ApiError('forbidden')
     const organisation = store.organisations.find((item) => item.id === membership.organisationId)!
     const employee = store.employees.find((item) => item.id === membership.employeeId)!
-    if(employee.status !== 'active') throw new ApiError('forbidden')
+    if (employee.status !== 'active') throw new ApiError('forbidden')
     return { organisation, employee, user: current.user }
   }
 
@@ -188,7 +188,7 @@ export function createSampleApi(): WorkSureApi {
     throw new ApiError('not_available', ACCOUNT_SERVICE_OFFLINE)
   }
 
-  const api: WorkSureApi = {
+  const api: NthawiApi = {
     /* ── Session and account ──────────────────────────────────────── */
 
     getSession: async () => copy(session()),
@@ -205,14 +205,18 @@ export function createSampleApi(): WorkSureApi {
       if (!persona) throw new ApiError('unauthenticated')
       Object.assign(store.users[persona], input)
       const employeeId = session()?.memberships[0]?.employeeId
-      if(employeeId) Object.assign(find(store.employees,employeeId),input)
+      if (employeeId) Object.assign(find(store.employees, employeeId), input)
       return copy(store.users[persona])
     },
+    deactivateAccount: notImplemented,
     listPlans: async () => copy(DEFAULT_PLANS),
 
     /* ── Organisation ─────────────────────────────────────────────── */
 
+    listOrganisations: async () => copy(session()?.memberships ?? []),
+    createOrganisation: notImplemented,
     getOrganisation: async (slug) => copy(access(slug).organisation),
+    getOnboarding: async (slug) => copy(access(slug).organisation),
     updateOrganisation: async (slug, patch) => {
       const { organisation } = ownerOnly(slug)
       const { settings, ...rest } = patch
@@ -225,12 +229,22 @@ export function createSampleApi(): WorkSureApi {
       organisation.onboardingStep = step
       return copy(organisation)
     },
+    listAuditLogs: async (slug) => {
+      ownerOnly(slug)
+      return []
+    },
 
     /* ── Employees ────────────────────────────────────────────────── */
 
     listEmployees: async (slug) => {
       const { organisation, inScope } = access(slug)
       return copy(employeesOf(organisation.id).filter((item) => inScope(item.workplaceId)))
+    },
+    getEmployee: async (slug, id) => {
+      const { organisation, inScope } = access(slug)
+      const employee = find(store.employees, id, organisation.id)
+      if (!inScope(employee.workplaceId)) throw new ApiError('forbidden')
+      return copy(employee)
     },
     createEmployee: async (slug, input) => {
       const { organisation } = ownerOnly(slug)
@@ -268,6 +282,11 @@ export function createSampleApi(): WorkSureApi {
       const { organisation } = ownerOnly(slug)
       find(store.employees, id, organisation.id).invitedAt = new Date().toISOString()
     },
+    createEmployeeActivationLink: async (slug, id) => {
+      const { organisation } = ownerOnly(slug)
+      find(store.employees, id, organisation.id)
+      return { activationLink: `/invitation?token=sample` }
+    },
 
     /* ── Workplaces ───────────────────────────────────────────────── */
 
@@ -276,6 +295,12 @@ export function createSampleApi(): WorkSureApi {
       return copy(workplacesOf(organisation.id).filter((item) => inScope(item.id))).map((item) =>
         membership.role === 'owner' ? item : { ...item, credentials: null },
       )
+    },
+    getWorkplace: async (slug, id) => {
+      const { organisation, membership, inScope } = access(slug)
+      const workplace = find(store.workplaces, id, organisation.id)
+      if (!inScope(workplace.id)) throw new ApiError('forbidden')
+      return copy(membership.role === 'owner' ? workplace : { ...workplace, credentials: null })
     },
     createWorkplace: async (slug, input) => {
       const { organisation } = ownerOnly(slug)
@@ -304,8 +329,8 @@ export function createSampleApi(): WorkSureApi {
       const workplace = find(store.workplaces, id, organisation.id)
       const current = workplace.credentials!
       workplace.credentials = {
-        qrToken: credential === 'qr' ? randomToken() : current.qrToken,
-        pin: credential === 'pin' ? randomDigits(organisation.settings.pinLength) : current.pin,
+        qrToken: credential === 'qr' || credential === 'both' ? randomToken() : current.qrToken,
+        pin: credential === 'pin' || credential === 'both' ? randomDigits(organisation.settings.pinLength) : current.pin,
         updatedAt: new Date().toISOString(),
       }
       return copy(workplace)
@@ -347,10 +372,15 @@ export function createSampleApi(): WorkSureApi {
             item.organisationId === organisation.id &&
             item.date >= range.from &&
             item.date <= range.to &&
+            (!range.workplaceId || item.workplaceId === range.workplaceId) &&
+            (!range.employeeId || item.employeeId === range.employeeId) &&
             inScope(item.workplaceId),
         ),
       )
     },
+    listLiveAttendance: async (slug, range) => api.listAttendance(slug, range),
+    listAttendanceRecords: async (slug, range) => api.listAttendance(slug, range),
+    listTimesheets: async (slug, range) => api.listAttendance(slug, range),
     listAttendanceAttempts: async (slug, range) => {
       const { organisation, inScope } = access(slug)
       return copy(
@@ -360,11 +390,18 @@ export function createSampleApi(): WorkSureApi {
             item.organisationId === organisation.id &&
             date >= range.from &&
             date <= range.to &&
+            (!range.workplaceId || item.workplaceId === range.workplaceId) &&
+            (!range.employeeId || item.employeeId === range.employeeId) &&
             inScope(item.workplaceId)
           )
         }),
       )
     },
+    getDashboardSummary: notImplemented,
+    getReportTrends: notImplemented,
+    downloadReportCsv: notImplemented,
+    createStoredExport: notImplemented,
+    getStoredExportUrl: notImplemented,
     listCorrections: async (slug) => {
       const { organisation, inScope } = access(slug)
       const visible = new Set(
@@ -499,7 +536,7 @@ export function createSampleApi(): WorkSureApi {
         schedule: store.schedules.find((item) => item.id === employee.scheduleId) ?? null,
       })
     },
-    listMyAttendance: async (range) => {
+    listMyAttendance: async (_slug, range) => {
       const { employee } = me()
       return copy(
         store.attendance.filter(
@@ -507,7 +544,7 @@ export function createSampleApi(): WorkSureApi {
         ),
       )
     },
-    submitAttendance: async (input) => {
+    submitAttendance: async (_slug, input) => {
       const { organisation, employee } = me()
       const now = new Date()
       const timezone = organisation.timezone
@@ -600,6 +637,7 @@ export function createSampleApi(): WorkSureApi {
         status: resolved?.status ?? 'on_time',
       }
     },
+    getAttendanceReceiptByRequest: notImplemented,
     listMyCorrections: async () => {
       const { employee } = me()
       return copy(
@@ -608,7 +646,7 @@ export function createSampleApi(): WorkSureApi {
           .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
       )
     },
-    createCorrection: async (input) => {
+    createCorrection: async (_slug, input) => {
       const { organisation, employee, user } = me()
       if (store.corrections.some((item) => item.employeeId === employee.id && item.date === input.date && item.status === 'pending')) {
         throw new ApiError('conflict', 'You already have a request waiting for review for this date.')
@@ -645,9 +683,9 @@ export function createSampleApi(): WorkSureApi {
 
     listTenants: async () => {
       platform()
-      return copy(store.tenants.map(t=>{
-        const org=store.organisations.find(o=>o.id===t.id)
-        return org ? {...t,name:org.name,employeeCount:subscriptionOf(t.id).activeEmployees} : t
+      return copy(store.tenants.map(t => {
+        const org = store.organisations.find(o => o.id === t.id)
+        return org ? { ...t, name: org.name, employeeCount: subscriptionOf(t.id).activeEmployees } : t
       }))
     },
     updateTenant: async (id, patch) => {
@@ -727,13 +765,13 @@ export function createSampleApi(): WorkSureApi {
       }
     },
   }
-  return new Proxy(api,{
-    get(target,method:keyof WorkSureApi){
-      const fn=target[method]
-      if(typeof fn!=='function'||method.startsWith('get')||method.startsWith('list')) return fn
-      return async (...args:unknown[])=>{
-        const result=await Reflect.apply(fn,target,args)
-        try {sessionStorage.setItem(key,JSON.stringify(store))} catch { /* Memory-only preview. */ }
+  return new Proxy(api, {
+    get(target, method: keyof NthawiApi) {
+      const fn = target[method]
+      if (typeof fn !== 'function' || method.startsWith('get') || method.startsWith('list') || method === 'downloadReportCsv') return fn
+      return async (...args: unknown[]) => {
+        const result = await Reflect.apply(fn, target, args)
+        try { sessionStorage.setItem(key, JSON.stringify(store)) } catch { /* Memory-only preview. */ }
         return result
       }
     }

@@ -5,19 +5,52 @@ import { toast } from 'sonner'
 import useSWR, { mutate, type SWRConfiguration } from 'swr'
 
 import { getApi } from './client'
-import type { DateRange, WorkSureApi } from './contract'
-import { describeError } from './errors'
+import type { AttendanceFilterRange, DateRange, NthawiApi } from './contract'
+import { clearIssuedPins } from './ephemeral-pins'
+import { ApiHttpError, describeError } from './errors'
 
 type Key = readonly [resource: string, ...scope: unknown[]] | null
 
+const TENANT_RESOURCES = new Set([
+  'organisation',
+  'onboarding',
+  'audit-logs',
+  'employees',
+  'employee',
+  'workplaces',
+  'workplace',
+  'schedules',
+  'attendance',
+  'attendance-live',
+  'attendance-records',
+  'timesheets',
+  'attempts',
+  'dashboard-summary',
+  'reports',
+  'corrections',
+  'notifications',
+  'subscription',
+  'payments',
+  'my-work',
+  'my-attendance',
+  'my-corrections',
+])
+
 function useApiQuery<T>(
   key: Key,
-  load: (api: WorkSureApi) => Promise<T>,
+  load: (api: NthawiApi) => Promise<T>,
   config?: SWRConfiguration<T>,
 ) {
   return useSWR<T>(key, async () => load(await getApi()), {
     revalidateOnFocus: false,
-    shouldRetryOnError: false,
+    errorRetryCount: 1,
+    onErrorRetry(error, _key, _config, revalidate, { retryCount }) {
+      if (retryCount >= 1) return
+      if (!(error instanceof ApiHttpError) || error.status !== 500) return
+      setTimeout(() => {
+        void revalidate({ retryCount })
+      }, 350)
+    },
     ...config,
   })
 }
@@ -29,7 +62,18 @@ export function invalidate(...resources: string[]) {
 
 /** Drop every cached response. Called on sign-out so no tenant data lingers in memory. */
 export function clearCache() {
+  clearIssuedPins()
   return mutate(() => true, undefined, { revalidate: false })
+}
+
+/** Drop tenant-scoped queries when switching organisations. */
+export function clearTenantCache() {
+  clearIssuedPins()
+  return mutate(
+    (key) => Array.isArray(key) && typeof key[0] === 'string' && TENANT_RESOURCES.has(key[0]),
+    undefined,
+    { revalidate: false },
+  )
 }
 
 interface ActionOptions {
@@ -45,9 +89,9 @@ export function useApiAction() {
 
   const run = useCallback(
     async <T>(
-      action: (api: WorkSureApi) => Promise<T>,
+      action: (api: NthawiApi) => Promise<T>,
       options: ActionOptions = {},
-    ): Promise<{ ok: true; data: T } | { ok: false }> => {
+    ): Promise<{ ok: true; data: T } | { ok: false; error: unknown }> => {
       setPending(true)
       try {
         const data = await action(await getApi())
@@ -60,7 +104,7 @@ export function useApiAction() {
           const { title, description } = describeError(error)
           toast.error(title, { description })
         }
-        return { ok: false }
+        return { ok: false, error }
       } finally {
         setPending(false)
       }
@@ -74,6 +118,8 @@ export function useApiAction() {
 /* ── Session ──────────────────────────────────────────────────────────── */
 
 export const useSession = () => useApiQuery(['session'], (api) => api.getSession())
+export const useOrganisations = (enabled = true) =>
+  useApiQuery(enabled ? ['organisations'] : null, (api) => api.listOrganisations())
 export const usePlans = () => useApiQuery(['plans'], (api) => api.listPlans())
 
 /* ── Organisation workspace ───────────────────────────────────────────── */
@@ -84,6 +130,12 @@ const scoped = (resource: string, slug: string | null, ...rest: unknown[]): Key 
 export const useOrganisation = (slug: string | null) =>
   useApiQuery(scoped('organisation', slug), (api) => api.getOrganisation(slug!))
 
+export const useOnboarding = (slug: string | null) =>
+  useApiQuery(scoped('onboarding', slug), (api) => api.getOnboarding(slug!))
+
+export const useAuditLogs = (slug: string | null, enabled = true) =>
+  useApiQuery(enabled ? scoped('audit-logs', slug) : null, (api) => api.listAuditLogs(slug!))
+
 export const useEmployees = (slug: string | null) =>
   useApiQuery(scoped('employees', slug), (api) => api.listEmployees(slug!))
 
@@ -93,16 +145,121 @@ export const useWorkplaces = (slug: string | null) =>
 export const useSchedules = (slug: string | null) =>
   useApiQuery(scoped('schedules', slug), (api) => api.listSchedules(slug!))
 
-export const useAttendance = (slug: string | null, range: DateRange | null, live = false) =>
+export const useAttendance = (
+  slug: string | null,
+  range: AttendanceFilterRange | null,
+  live = false,
+) =>
   useApiQuery(
-    range ? scoped('attendance', slug, range.from, range.to) : null,
+    range ? scoped('attendance', slug, range.from, range.to, range.workplaceId ?? '', range.employeeId ?? '') : null,
     (api) => api.listAttendance(slug!, range!),
     live ? { refreshInterval: 60_000, revalidateOnFocus: true } : undefined,
   )
 
-export const useAttendanceAttempts = (slug: string | null, range: DateRange | null) =>
-  useApiQuery(range ? scoped('attempts', slug, range.from, range.to) : null, (api) =>
-    api.listAttendanceAttempts(slug!, range!),
+export const useLiveAttendance = (
+  slug: string | null,
+  range: AttendanceFilterRange | null,
+) =>
+  useApiQuery(
+    range
+      ? scoped(
+          'attendance-live',
+          slug,
+          range.from,
+          range.to,
+          range.workplaceId ?? '',
+          range.employeeId ?? '',
+        )
+      : null,
+    (api) => api.listLiveAttendance(slug!, range!),
+    { refreshInterval: 60_000, revalidateOnFocus: true },
+  )
+
+export const useAttendanceRecords = (
+  slug: string | null,
+  range: AttendanceFilterRange | null,
+) =>
+  useApiQuery(
+    range
+      ? scoped(
+          'attendance-records',
+          slug,
+          range.from,
+          range.to,
+          range.workplaceId ?? '',
+          range.employeeId ?? '',
+        )
+      : null,
+    (api) => api.listAttendanceRecords(slug!, range!),
+  )
+
+export const useTimesheets = (
+  slug: string | null,
+  range: AttendanceFilterRange | null,
+) =>
+  useApiQuery(
+    range
+      ? scoped(
+          'timesheets',
+          slug,
+          range.from,
+          range.to,
+          range.workplaceId ?? '',
+          range.employeeId ?? '',
+        )
+      : null,
+    (api) => api.listTimesheets(slug!, range!),
+  )
+
+export const useAttendanceAttempts = (
+  slug: string | null,
+  range: AttendanceFilterRange | null,
+) =>
+  useApiQuery(
+    range
+      ? scoped('attempts', slug, range.from, range.to, range.workplaceId ?? '', range.employeeId ?? '')
+      : null,
+    (api) => api.listAttendanceAttempts(slug!, range!),
+  )
+
+export const useDashboardSummary = (
+  slug: string | null,
+  range: AttendanceFilterRange | null,
+  live = false,
+) =>
+  useApiQuery(
+    range
+      ? scoped(
+          'dashboard-summary',
+          slug,
+          range.from,
+          range.to,
+          range.workplaceId ?? '',
+          range.employeeId ?? '',
+        )
+      : null,
+    (api) => api.getDashboardSummary(slug!, range!),
+    live ? { refreshInterval: 60_000, revalidateOnFocus: true } : undefined,
+  )
+
+export const useReportTrends = (
+  slug: string | null,
+  kind: 'attendance' | 'punctuality' | 'working-hours',
+  range: AttendanceFilterRange | null,
+) =>
+  useApiQuery(
+    range
+      ? scoped(
+          'reports',
+          slug,
+          kind,
+          range.from,
+          range.to,
+          range.workplaceId ?? '',
+          range.employeeId ?? '',
+        )
+      : null,
+    (api) => api.getReportTrends(slug!, kind, range!),
   )
 
 export const useCorrections = (slug: string | null) =>
@@ -119,23 +276,26 @@ export const usePayments = (slug: string | null) =>
 
 /* ── Employee self-service ────────────────────────────────────────────── */
 
-export const useMyWorkContext = () => useApiQuery(['my-work'], (api) => api.getMyWorkContext())
+export const useMyWorkContext = (slug: string | null) =>
+  useApiQuery(scoped('my-work', slug), (api) => api.getMyWorkContext(slug!))
 
-export const useMyAttendance = (range: DateRange | null) =>
-  useApiQuery(range ? ['my-attendance', range.from, range.to] : null, (api) =>
-    api.listMyAttendance(range!),
+export const useMyAttendance = (slug: string | null, range: DateRange | null) =>
+  useApiQuery(
+    range ? scoped('my-attendance', slug, range.from, range.to) : null,
+    (api) => api.listMyAttendance(slug!, range!),
   )
 
-export const useMyCorrections = () =>
-  useApiQuery(['my-corrections'], (api) => api.listMyCorrections())
+export const useMyCorrections = (slug: string | null) =>
+  useApiQuery(scoped('my-corrections', slug), (api) => api.listMyCorrections(slug!))
 
 /* ── Platform administration ──────────────────────────────────────────── */
 
 export const useTenants = () => useApiQuery(['tenants'], (api) => api.listTenants())
 export const useAllPayments = () => useApiQuery(['all-payments'], (api) => api.listAllPayments())
-export const useSupportTickets = () => useApiQuery(['tickets'], (api) => api.listSupportTickets())
-export const useSupportAccess = () =>
-  useApiQuery(['support-access'], (api) => api.listSupportAccess())
+export const useSupportTickets = (enabled = true) =>
+  useApiQuery(enabled ? ['tickets'] : null, (api) => api.listSupportTickets())
+export const useSupportAccess = (enabled = true) =>
+  useApiQuery(enabled ? ['support-access'] : null, (api) => api.listSupportAccess())
 export const usePlatformHealth = () =>
   useApiQuery(['platform-health'], (api) => api.getPlatformHealth())
 
@@ -150,7 +310,10 @@ export function useNow(intervalMs = 60_000): Date | null {
   useEffect(() => {
     const initial = window.setTimeout(() => setNow(new Date()), 0)
     const timer = window.setInterval(() => setNow(new Date()), intervalMs)
-    return () => { window.clearTimeout(initial); window.clearInterval(timer) }
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(timer)
+    }
   }, [intervalMs])
   return now
 }

@@ -5,6 +5,7 @@
 
 # next.js
 /.next/
+/.next-playwright/
 /out/
 /test-results/
 /playwright-report/
@@ -20,6 +21,7 @@ yarn-error.log*
 
 # env files
 .env*
+!.env.example
 
 # vercel
 .vercel
