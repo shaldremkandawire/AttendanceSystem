@@ -1,10 +1,5 @@
 import type { ISODate, ISODateTime, TimeOfDay, Weekday } from '@/lib/domain/types'
 
-/**
- * Attendance is judged in the organisation's timezone, never the viewer's.
- * Everything here converts explicitly between UTC instants and local
- * calendar dates / wall-clock times for a named zone.
- */
 
 const LOCALE = 'en-GB'
 const partsCache = new Map<string, Intl.DateTimeFormat>()
