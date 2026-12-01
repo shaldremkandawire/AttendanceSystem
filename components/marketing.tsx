@@ -1,19 +1,16 @@
 import Link from 'next/link'
 import {
-  ArrowRightIcon,
   ArrowUpRightIcon,
-  CalendarDaysIcon,
   ClockIcon,
-  MapPinIcon,
   PlusIcon,
 } from '@heroicons/react/24/outline'
 import { Brand } from './brand'
 import { WordmarkFooter } from './ui/wordmark-footer'
-import { ComparingRadioCards } from './ui/comparing-radio-cards'
-import { AnimatedHeroWord, MarketingPageMotion, MotionSection, ScrollAnimatedVideo } from './ui/marketing-motion'
-import { DEFAULT_PLANS, TRIAL_DAYS } from '@/lib/config/plans'
+import { LiveComparingPlans } from './plans-catalogue'
+import { MarketingPageMotion, MotionSection } from './ui/marketing-motion'
+import { ScrollPlayVideo } from './ui/scroll-play-video'
+import { TRIAL_DAYS } from '@/lib/config/plans'
 import { SITE } from '@/lib/config/site'
-import { DATA_SOURCE } from '@/lib/api/client'
 
 export function Contact() {
   return (
@@ -27,29 +24,54 @@ export function Contact() {
   )
 }
 
-function WorkplaceTour() {
+export function WorkplaceTour() {
   return (
-    <ScrollAnimatedVideo className="workplace-tour-scroll">
-      <figure className="workplace-tour" id="tour">
-        <video
-          controls
-          playsInline
-          preload="metadata"
-          poster="/tour/workplace-tour.webp"
-          aria-label="Nthawi workplace attendance tour"
-          width="1280"
-          height="720"
-        >
-          <source src="/tour/workplace-tour.mp4" type="video/mp4" />
-          <track kind="captions" src="/tour/workplace-tour.vtt" srcLang="en" label="English" />
-          <a href="/tour/workplace-tour.mp4">Download the workplace tour</a>
-        </video>
-      </figure>
-    </ScrollAnimatedVideo>
+    <figure className="workplace-tour" id="tour">
+      <figcaption>
+        <time className="market-tag" dateTime="PT1M3S"><ClockIcon aria-hidden="true" /> 63 sec</time>
+      </figcaption>
+      <ScrollPlayVideo
+        poster="/tour/workplace-tour.webp"
+        src="/tour/workplace-tour.mp4"
+        captions="/tour/workplace-tour.vtt"
+        accessibleLabel="A shift with Nthawi"
+        downloadLabel="Download the workplace tour"
+        width={1280}
+        height={720}
+      />
+      <details className="tour-transcript">
+        <summary>Read the video transcript</summary>
+        <p>
+          Who will open the shop on time? Let’s walk through a shift with Nthawi, the attendance
+          app for Malawian workplaces.
+        </p>
+        <p>
+          Here at the entrance, a shop assistant checks the schedule on her phone. Her shift starts
+          at seven thirty.
+        </p>
+        <p>
+          She scans the workplace code, or enters its PIN. Both check her phone’s location against
+          the shop boundary. The app checks at clock time. It doesn’t follow her down the aisle.
+        </p>
+        <p>
+          On the shop floor, the supervisor sees nine of eleven staff have checked in. One arrived
+          late. Before the lunch rush, he can check who’s due and arrange cover for the counter.
+        </p>
+        <p>
+          At closing time, Chikondi forgets to clock out. She proposes five oh five and explains she
+          stayed to lock up. Her supervisor reviews the request. The original record stays visible.
+        </p>
+        <p>
+          In the back office, the owner compares attendance by day. Repeated gaps on busy mornings?
+          Move a shift earlier. That same report helps plan a second shop, with less guesswork about
+          how many people it needs.
+        </p>
+      </details>
+    </figure>
   )
 }
 
-export function Marketing({ pricingOnly = false }: { pricingOnly?: boolean }) {
+export function PricingMarketing() {
   return (
     <MarketingPageMotion>
       <div className="market">
@@ -74,65 +96,17 @@ export function Marketing({ pricingOnly = false }: { pricingOnly?: boolean }) {
           </div>
         </header>
         <main id="content">
-        {!pricingOnly && (
-          <>
-            <MotionSection className="hero">
-              <div className="hero-copy">
-                <h1>
-                  Know who's at work.
-                  <br />
-                  <em><AnimatedHeroWord /></em>
-                </h1>
-                <div className="row">
-                  <Link href="/register" className="btn primary">
-                    Start your free trial <ArrowRightIcon className="size-[17px]" aria-hidden="true" />
-                  </Link>
-                  <Link className="btn explore-preview" href={DATA_SOURCE === 'sample' ? '/preview' : '#how'}>
-                    Explore <ArrowUpRightIcon className="size-4" aria-hidden="true" />
-                  </Link>
-                </div>
-              </div>
-              <WorkplaceTour />
-            </MotionSection>
-            <MotionSection className="market-section" id="how">
-              <p className="eyebrow">01 / The daily routine</p>
-              <h2>From the doorway to the day sheet.</h2>
-              <div className="features">
-                {[
-                  [
-                    MapPinIcon,
-                    'Set the boundary',
-                    'Choose your workplace, mark its location and print a unique code for the entrance.',
-                  ],
-                  [
-                    ClockIcon,
-                    'Record a shift',
-                    'Staff scan the code or enter a PIN. Both methods check the phone’s location at that moment.',
-                  ],
-                  [
-                    CalendarDaysIcon,
-                    'Review the day',
-                    'Read arrivals against the schedule, follow up on missed check-outs and export the hours you need.',
-                  ],
-                ].map(([Icon, title, text], i) => {
-                  const Symbol = Icon as typeof MapPinIcon
-                  return (
-                    <article key={i}>
-                      <Symbol />
-                      <h3>{String(title)}</h3>
-                      <p>{String(text)}</p>
-                    </article>
-                  )
-                })}
-              </div>
-            </MotionSection>
-          </>
-        )}
         <MotionSection className="market-section" id="pricing">
-          <p className="eyebrow">Plans / Monthly billing</p>
-          {pricingOnly ? <h1>Pricing for your team.</h1> : <h2>Pricing for your team.</h2>}
-          <p>Start with a {TRIAL_DAYS}-day trial. Choose a plan by employee count.</p>
-          <ComparingRadioCards plans={DEFAULT_PLANS} />
+          <p className="eyebrow">Subscriptions</p>
+          <div className="pricing-heading">
+            <h1>Pricing for your team.</h1>
+            <ul className="pricing-tags" aria-label="Subscription terms">
+              <li className="market-tag">{TRIAL_DAYS}-day trial</li>
+              <li className="market-tag">Monthly billing</li>
+            </ul>
+          </div>
+          <p>Find your team size, then select a plan to compare costs in Malawi kwacha.</p>
+          <LiveComparingPlans />
         </MotionSection>
         <MotionSection className="market-section faq-section" id="help">
           <div className="faq-intro">
@@ -147,8 +121,41 @@ export function Marketing({ pricingOnly = false }: { pricingOnly?: boolean }) {
               Ask us something else <ArrowUpRightIcon className="size-5" aria-hidden="true" />
             </a>
           </div>
-          <div className="faq-list">
-            {[
+          <MarketingQuestions />
+        </MotionSection>
+        </main>
+        <WordmarkFooter
+          name={SITE.name}
+          year={new Date().getFullYear()}
+          description={SITE.description}
+          email={SITE.supportEmail}
+          columns={[
+            {
+              title: 'Explore',
+              links: [
+                { label: 'How it works', href: '/#how' },
+                { label: 'Pricing', href: '#pricing' },
+                { label: 'Help and support', href: '#help' },
+              ],
+            },
+            {
+              title: 'Get started',
+              links: [
+                { label: 'Start a free trial', href: '/register' },
+                { label: 'Sign in', href: '/sign-in' },
+              ],
+            },
+          ]}
+        />
+      </div>
+    </MarketingPageMotion>
+  )
+}
+
+export function MarketingQuestions() {
+  return (
+    <div className="faq-list">
+      {[
               [
                 'How much should we budget?',
                 'Plans are priced by team size in Malawi kwacha. Start with a free trial, then choose the monthly plan that fits your staff count. See the current options in Pricing.',
@@ -178,33 +185,6 @@ export function Marketing({ pricingOnly = false }: { pricingOnly?: boolean }) {
                 <p>{answer}</p>
               </details>
             ))}
-          </div>
-        </MotionSection>
-        </main>
-        <WordmarkFooter
-          name={SITE.name}
-          year={new Date().getFullYear()}
-          description={SITE.description}
-          email={SITE.supportEmail}
-          columns={[
-            {
-              title: 'Explore',
-              links: [
-                { label: 'How it works', href: '#how' },
-                { label: 'Pricing', href: '#pricing' },
-                { label: 'Help and support', href: '#help' },
-              ],
-            },
-            {
-              title: 'Get started',
-              links: [
-                { label: 'Start a free trial', href: '/register' },
-                { label: 'Sign in', href: '/sign-in' },
-              ],
-            },
-          ]}
-        />
-      </div>
-    </MarketingPageMotion>
+    </div>
   )
 }

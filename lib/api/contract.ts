@@ -4,14 +4,18 @@ import type {
   AttendanceRecord,
   AttendanceResult,
   AttendanceSubmission,
+  AuditLogEntry,
   CorrectionInput,
   CorrectionRequest,
+  DashboardSummary,
+  DashboardTrendRow,
   Employee,
   EmployeeInput,
   ID,
   ISODate,
   ISODateTime,
   Invitation,
+  Membership,
   MyWorkContext,
   OnboardingStep,
   Organisation,
@@ -41,51 +45,81 @@ export interface DateRange {
   to: ISODate
 }
 
+export interface AttendanceFilterRange extends DateRange {
+  workplaceId?: ID
+  employeeId?: ID
+}
+
 /**
  * The complete backend surface the interface depends on. Every screen reads
  * and writes through this contract, so swapping the data source never touches
- * presentation code. See `docs/api-contract.md` for the HTTP mapping.
+ * presentation code.
  *
  * Tenant isolation and role checks are the server's responsibility; the
  * interface only hides what a role cannot use.
  */
-export interface WorkSureApi {
+export interface NthawiApi {
   /* Session and account */
   getSession(): Promise<Session | null>
-  signIn(input: { email: string; password: string }): Promise<Session>
+  signIn(input: { email: string; password: string; otp?: string }): Promise<Session>
   signOut(): Promise<void>
-  registerOrganisation(input: RegistrationInput): Promise<{ organisationSlug: string }>
+  registerOrganisation(input: RegistrationInput): Promise<{ organisationSlug?: string } | void>
   requestPasswordReset(input: { email: string }): Promise<void>
   resetPassword(input: { token: string; password: string }): Promise<void>
   activateAccount(input: { token: string; password: string }): Promise<void>
   getInvitation(token: string): Promise<Invitation>
   acceptInvitation(input: { token: string; password: string }): Promise<void>
   updateProfile(input: { fullName: string; phone?: string }): Promise<User>
+  deactivateAccount(password: string): Promise<void>
   listPlans(): Promise<Plan[]>
 
   /* Organisation workspace (owner and supervisor) */
+  listOrganisations(): Promise<Membership[]>
+  createOrganisation(name: string): Promise<Organisation>
   getOrganisation(slug: string): Promise<Organisation>
+  getOnboarding(slug: string): Promise<Organisation>
   updateOrganisation(slug: string, patch: OrganisationPatch): Promise<Organisation>
   setOnboardingStep(slug: string, step: OnboardingStep): Promise<Organisation>
+  listAuditLogs(slug: string): Promise<AuditLogEntry[]>
 
   listEmployees(slug: string): Promise<Employee[]>
+  getEmployee(slug: string, id: ID): Promise<Employee>
   createEmployee(slug: string, input: EmployeeInput): Promise<Employee>
   updateEmployee(slug: string, id: ID, input: EmployeeInput): Promise<Employee>
   setEmployeeActive(slug: string, id: ID, active: boolean): Promise<Employee>
   resendInvitation(slug: string, id: ID): Promise<void>
+  createEmployeeActivationLink(slug: string, id: ID): Promise<{ activationLink: string }>
 
   listWorkplaces(slug: string): Promise<Workplace[]>
+  getWorkplace(slug: string, id: ID): Promise<Workplace>
   createWorkplace(slug: string, input: WorkplaceInput): Promise<Workplace>
   updateWorkplace(slug: string, id: ID, input: WorkplaceInput): Promise<Workplace>
-  regenerateWorkplaceCredential(slug: string, id: ID, credential: 'qr' | 'pin'): Promise<Workplace>
+  regenerateWorkplaceCredential(
+    slug: string,
+    id: ID,
+    credential: 'qr' | 'pin' | 'both',
+  ): Promise<Workplace>
 
   listSchedules(slug: string): Promise<Schedule[]>
   createSchedule(slug: string, input: ScheduleInput): Promise<Schedule>
   updateSchedule(slug: string, id: ID, input: ScheduleInput): Promise<Schedule>
   deleteSchedule(slug: string, id: ID): Promise<void>
 
-  listAttendance(slug: string, range: DateRange): Promise<AttendanceRecord[]>
-  listAttendanceAttempts(slug: string, range: DateRange): Promise<AttendanceAttempt[]>
+  listAttendance(slug: string, range: AttendanceFilterRange): Promise<AttendanceRecord[]>
+  listLiveAttendance(slug: string, range: AttendanceFilterRange): Promise<AttendanceRecord[]>
+  listAttendanceRecords(slug: string, range: AttendanceFilterRange): Promise<AttendanceRecord[]>
+  listTimesheets(slug: string, range: AttendanceFilterRange): Promise<AttendanceRecord[]>
+  listAttendanceAttempts(slug: string, range: AttendanceFilterRange): Promise<AttendanceAttempt[]>
+  getDashboardSummary(slug: string, range: AttendanceFilterRange): Promise<DashboardSummary>
+  getReportTrends(
+    slug: string,
+    kind: 'attendance' | 'punctuality' | 'working-hours',
+    range: AttendanceFilterRange,
+  ): Promise<DashboardTrendRow[]>
+  downloadReportCsv(slug: string, range: AttendanceFilterRange): Promise<Blob>
+  createStoredExport(slug: string, range: AttendanceFilterRange): Promise<{ id: ID }>
+  getStoredExportUrl(slug: string, exportId: ID): Promise<{ url: string }>
+
   listCorrections(slug: string): Promise<CorrectionRequest[]>
   reviewCorrection(
     slug: string,
@@ -104,11 +138,12 @@ export interface WorkSureApi {
   ): Promise<Payment>
 
   /* Employee self-service */
-  getMyWorkContext(): Promise<MyWorkContext>
-  listMyAttendance(range: DateRange): Promise<AttendanceRecord[]>
-  submitAttendance(input: AttendanceSubmission): Promise<AttendanceResult>
-  listMyCorrections(): Promise<CorrectionRequest[]>
-  createCorrection(input: CorrectionInput): Promise<CorrectionRequest>
+  getMyWorkContext(slug: string): Promise<MyWorkContext>
+  listMyAttendance(slug: string, range: DateRange): Promise<AttendanceRecord[]>
+  submitAttendance(slug: string, input: AttendanceSubmission): Promise<AttendanceResult>
+  getAttendanceReceiptByRequest(slug: string, clientRequestId: string): Promise<AttendanceResult>
+  listMyCorrections(slug: string): Promise<CorrectionRequest[]>
+  createCorrection(slug: string, input: CorrectionInput): Promise<CorrectionRequest>
 
   /* Platform administration */
   listTenants(): Promise<Tenant[]>

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 416" fill="none">
+  <ellipse cx="239" cy="366" rx="156" ry="13" fill="#083f2c" opacity=".36"/>
+  <!-- A desk clock with two punched time slips tucked behind it. -->
+  <g transform="rotate(12 300 169)" stroke="#164b38" stroke-linejoin="round">
+    <rect x="258" y="64" width="121" height="185" rx="9" fill="#bbd7bc" stroke-width="4"/>
+    <path d="M271 76h92v28h-92z" fill="#386c51" stroke="none"/>
+    <path d="M277 121h79m-79 16h79m-79 16h79m-79 16h79m-79 16h79" stroke-width="3" opacity=".55"/>
+  </g>
+  <g transform="rotate(22 328 225)" stroke="#164b38" stroke-linejoin="round">
+    <path d="M294 112h107v161l-9-6-9 6-9-6-9 6-9-6-9 6-9-6-9 6-9-6-9 6-8-6-8 6z" fill="#f5f3ed" stroke-width="4"/>
+    <circle cx="316" cy="139" r="8" fill="#b5d5bc" stroke="none"/>
+    <path d="M333 138h49m-71 24h70m-70 16h55m-55 16h65m-65 32h26" stroke="#71967d" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(-9 221 226)" stroke="#163e2f" stroke-linejoin="round">
+    <path d="m152 302-16 36q-2 7 5 9l14 2q5 0 8-5l17-29m81 5 16 28q3 5 9 4l12-3q7-2 4-8l-11-35" fill="#accdb2" stroke-width="5"/>
+    <path d="m159 125-15-22m117 20 15-25" stroke-width="9" stroke-linecap="round"/>
+    <path d="M116 114q-7-23 13-35 22-12 40 7zM251 78q19-19 40-7 19 12 14 33z" fill="#c6dfc8" stroke-width="5"/>
+    <circle cx="218" cy="217" r="115" fill="#568a68" stroke-width="5"/>
+    <circle cx="208" cy="208" r="113" fill="#9fc7a9" stroke-width="5"/>
+    <circle cx="208" cy="208" r="96" fill="#f5f3ed" stroke-width="5"/>
+    <g stroke-linecap="round" stroke-width="5">
+      <path d="M208 123v10m85 75h-10m-75 85v-10m-85-75h10"/>
+      <path d="m165 134 4 7m82-7-4 7m35 24-7 4m7 82-7-4m-24 35-4-7m-82 7 4-7m-35-24 7-4m-7-82 7 4" stroke-width="3.5"/>
+      <path d="m166 177 42 31 47-59" stroke-width="12"/>
+      <path d="m196 222 44-48" stroke="#66977a" stroke-width="3"/>
+    </g>
+    <circle cx="208" cy="208" r="9" fill="#0f6b47" stroke-width="3"/>
+  </g>
+  <g stroke="#e7f1eb" stroke-width="4" stroke-linecap="round">
+    <path d="m87 108-10-8m23-9-5-11m220-12 6-9m6 22 12-5"/>
+    <path d="M57 203v15m-7-7h14m330 78v17m-8-8h16"/>
+  </g>
+  <circle cx="83" cy="293" r="4" fill="#b5d5bc"/>
+  <circle cx="390" cy="79" r="4" fill="#b5d5bc"/>
+</svg>

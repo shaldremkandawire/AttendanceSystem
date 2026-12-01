@@ -1,5 +1,5 @@
-import { Marketing } from '@/components/marketing'
+import { PricingMarketing } from '@/components/marketing'
 
 export default function Pricing() {
-  return <Marketing pricingOnly />
+  return <PricingMarketing />
 }

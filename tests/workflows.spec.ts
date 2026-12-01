@@ -232,8 +232,19 @@ test('offline attempt stays pending; employee submits and owner reviews', async 
   await page.getByRole('button', { name: 'Check in with PIN' }).click()
   await expect(page.getByText('Attendance pending review submission')).toBeVisible()
   await context.setOffline(false)
+  // A draft saved before a branding change must still be recoverable after an update.
+  const previousKey = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((item) => item.startsWith('nthawi.pending:'))
+    if (!key) throw new Error('Expected a scoped Nthawi attendance draft')
+    const previousKey = key.replace(/^nthawi\./, 'previous.')
+    localStorage.setItem(previousKey, localStorage.getItem(key)!)
+    localStorage.removeItem(key)
+    return previousKey
+  })
+  await page.reload()
   await page.getByRole('button', { name: 'Send for review' }).click()
   await expect(page.getByText('Attendance pending review submission')).not.toBeVisible()
+  expect(await page.evaluate((key) => localStorage.getItem(key), previousKey)).toBeNull()
   await role(page, 'Organisation owner')
   await page.goto(`${base}/attendance/corrections`)
   const request = page.locator('.request').filter({ hasText: 'Offline check-in captured' })

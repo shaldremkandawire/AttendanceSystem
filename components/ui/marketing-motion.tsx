@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform, type HTMLMotionProps } from 'framer-motion'
+import { useEffect, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion, useReducedMotion, type HTMLMotionProps } from 'framer-motion'
 
-const phrases = ['not', 'away', 'off-site']
+const phrases = ['not', 'away', 'off', 'off the clock']
 
 export function AnimatedHeroWord() {
   const [phraseIndex, setPhraseIndex] = useState(0)
@@ -22,8 +22,10 @@ export function AnimatedHeroWord() {
   const phrase = prefersReducedMotion ? phrases[0] : phrases[phraseIndex]
 
   return (
-    <span className="animated-hero-word" aria-label={`Even when you're ${phrase}.`}>
-      <span aria-hidden="true">Even when you're </span>
+    <span className="animated-hero-word">
+      <span className="sr-only">Even when you are {phrase}.</span>
+      <span aria-hidden="true">Even when you are</span>
+      <br aria-hidden="true" />
       <span className="animated-hero-word-window" aria-hidden="true">
         <AnimatePresence mode="wait" initial={false}>
           <motion.span
@@ -55,28 +57,6 @@ export function MotionSection({ children, ...props }: HTMLMotionProps<'section'>
     >
       {children}
     </motion.section>
-  )
-}
-
-export function ScrollAnimatedVideo({ children, className }: { children: ReactNode; className?: string }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const { scrollYProgress } = useScroll({
-    target: containerRef,
-    offset: ['start end', 'end start'],
-  })
-  const scale = useTransform(scrollYProgress, [0, 0.38, 1], [0.88, 1, 0.96])
-  const y = useTransform(scrollYProgress, [0, 0.38, 1], [54, 0, -24])
-  const prefersReducedMotion = useReducedMotion()
-
-  return (
-    <div ref={containerRef} className={className}>
-      <motion.div
-        className="scroll-video-motion"
-        style={{ scale: prefersReducedMotion ? 1 : scale, y: prefersReducedMotion ? 0 : y }}
-      >
-        {children}
-      </motion.div>
-    </div>
   )
 }
 

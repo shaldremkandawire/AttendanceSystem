@@ -5,13 +5,7 @@ import Link from 'next/link'
 import { ArrowRightIcon } from '@heroicons/react/24/outline'
 
 import type { Plan } from '@/lib/domain/types'
-import { formatMoney, formatPlanPrice } from '@/lib/config/plans'
-
-function employeeRange(plan: Plan) {
-  return plan.maxEmployees === null
-    ? `${plan.minEmployees}+ employees`
-    : `${plan.minEmployees}\u2013${plan.maxEmployees} employees`
-}
+import { formatMoney, formatPlanPrice, formatPlanRange } from '@/lib/config/plans'
 
 function priceDifference(plan: Plan, selected: Plan) {
   if (plan.id === selected.id) return null
@@ -26,7 +20,7 @@ function priceDifference(plan: Plan, selected: Plan) {
 
 function employeeDifference(plan: Plan, selected: Plan) {
   if (plan.id === selected.id) return null
-  if (plan.maxEmployees === null) return '51+ employee capacity'
+  if (plan.maxEmployees === null) return `${plan.minEmployees}+ employee capacity`
   if (selected.maxEmployees === null) return `Up to ${plan.maxEmployees} employees`
 
   const difference = plan.maxEmployees - selected.maxEmployees
@@ -64,11 +58,11 @@ export function ComparingRadioCards({ plans }: { plans: Plan[] }) {
                 <span className="plan-name">{plan.name}</span>
                 {isSelected && <span className="plan-selected-label">Selected</span>}
               </span>
+              <span className="market-tag plan-employee-range">{formatPlanRange(plan)}</span>
               <span className="plan-price-line">
                 <strong>{formatPlanPrice(plan)}</strong>
                 {plan.monthlyPrice !== null && <span>/ month</span>}
               </span>
-              <span className="plan-employee-range">{employeeRange(plan)}</span>
               {!isSelected && (priceDelta || employeeDelta) && (
                 <span className="plan-differences" aria-label="Difference from selected plan">
                   {priceDelta && <span>{priceDelta}</span>}

@@ -2,7 +2,7 @@
 
 import type { CorrectionRequest, Employee } from '@/lib/domain/types'
 import { formatDateTime, formatTime } from '@/lib/time'
-import { useCorrections, useEmployees, useOrganisation } from '@/lib/api/hooks'
+import { invalidate, useCorrections, useEmployees, useOrganisation } from '@/lib/api/hooks'
 import { Empty, Form, Heading, human, Modal, Panel, Status, Wait, waiting } from './work-ui'
 import { useShell } from './shell'
 
@@ -17,68 +17,105 @@ export function CorrectionList({
   timezone: string
   review?: boolean
 }) {
-  const { slug } = useShell()
+  const { slug, session } = useShell()
   if (!requests.length) return <Empty>No correction requests.</Empty>
   return (
     <div>
-      {requests.map((r) => (
-        <details className="request" key={r.id}>
-          <summary>
-            {employees.find((e) => e.id === r.employeeId)?.fullName} · {r.date} · {human(r.type)}{' '}
-            <Status value={r.status} />
-          </summary>
-          <p>{r.reason}</p>
-          {r.supportingInfo && <p>{r.supportingInfo}</p>}
-          <dl className="facts">
-            <dt>Original in / out</dt>
-            <dd>
-              {formatTime(r.originalCheckInAt, timezone)} /{' '}
-              {formatTime(r.originalCheckOutAt, timezone)}
-            </dd>
-            <dt>Proposed in / out</dt>
-            <dd>
-              {r.proposedCheckIn || 'Unchanged'} / {r.proposedCheckOut || 'Unchanged'}
-            </dd>
-          </dl>
-          <ol className="history">
-            {r.history.map((h, i) => (
-              <li key={i}>
-                <strong>{human(h.action)}</strong> · {h.actorName} ·{' '}
-                {formatDateTime(h.at, timezone)} {h.note && <p>{h.note}</p>}
-              </li>
-            ))}
-          </ol>
-          {review && r.status === 'pending' && (
-            <Modal label="Review request">
-              {(done) => (
-                <Form
-                  fields={[
-                    {
-                      name: 'decision',
-                      label: 'Decision',
-                      options: [
-                        ['', 'Choose a decision'],
-                        ['approved', 'Approve correction'],
-                        ['rejected', 'Reject correction'],
-                      ],
-                    },
-                    { name: 'note', label: 'Review note', type: 'textarea', optional: true },
-                  ]}
-                  submit={(api, v) =>
-                    api.reviewCorrection(slug, r.id, {
-                      decision: v.decision as 'approved' | 'rejected',
-                      note: v.note,
-                    })
-                  }
-                  done={done}
-                  button="Record decision"
-                  refresh={['corrections', 'attendance', 'my-corrections', 'my-attendance']}
-                />
-              )}
-            </Modal>
-          )}
-        </details>
-      ))}
+      {requests.map((r) => {
+        const isSelf = Boolean(r.requestedBy && r.requestedBy === session.user.id)
+        const requesterName = employees.find((e) => e.id === r.employeeId)?.fullName
+        return (
+          <details className="request" key={r.id}>
+            <summary>
+              {requesterName} · {r.date} · {human(r.type)} <Status value={r.status} />
+            </summary>
+            <p>{r.reason}</p>
+            {r.supportingInfo && <p>{r.supportingInfo}</p>}
+            <dl className="facts">
+              <dt>Original in / out</dt>
+              <dd>
+                {formatTime(r.originalCheckInAt, timezone)} /{' '}
+                {formatTime(r.originalCheckOutAt, timezone)}
+              </dd>
+              <dt>Proposed in / out</dt>
+              <dd>
+                {r.proposedCheckIn || 'Unchanged'} / {r.proposedCheckOut || 'Unchanged'}
+              </dd>
+            </dl>
+            <ol className="history">
+              {r.history.map((h, i) => (
+                <li key={i}>
+                  <strong>{human(h.action)}</strong> ·{' '}
+                  {h.actorName === session.user.id ? session.user.fullName : h.actorName} ·{' '}
+                  {formatDateTime(h.at, timezone)} {h.note && <p>{h.note}</p>}
+                </li>
+              ))}
+            </ol>
+            {review && r.status === 'pending' && (
+              isSelf ? (
+                <p className="caption">You cannot review your own correction request.</p>
+              ) : (
+                <Modal label="Review request">
+                  {(done) => (
+                    <Form
+                      fields={[
+                        {
+                          name: 'decision',
+                          label: 'Decision',
+                          options: [
+                            ['', 'Choose a decision'],
+                            ['approved', 'Approve correction'],
+                            ['rejected', 'Reject correction'],
+                          ],
+                        },
+                        {
+                          name: 'note',
+                          label: 'Review note',
+                          type: 'textarea',
+                          optional: true,
+                          maxLength: 2000,
+                        },
+                      ]}
+                      validate={(v) => {
+                        if (v.decision !== 'approved' && v.decision !== 'rejected') {
+                          return 'Choose approve or reject.'
+                        }
+                        if (v.note && v.note.length > 2000) {
+                          return 'Review note must be 2000 characters or fewer.'
+                        }
+                      }}
+                      submit={async (api, v) => {
+                        try {
+                          return await api.reviewCorrection(slug, r.id, {
+                            decision: v.decision as 'approved' | 'rejected',
+                            note: v.note || undefined,
+                          })
+                        } catch (error) {
+                          await invalidate('corrections')
+                          throw error
+                        }
+                      }}
+                      done={done}
+                      button="Record decision"
+                      refresh={[
+                        'corrections',
+                        'attendance',
+                        'attendance-live',
+                        'attendance-records',
+                        'timesheets',
+                        'my-corrections',
+                        'my-attendance',
+                        'dashboard-summary',
+                        'reports',
+                      ]}
+                    />
+                  )}
+                </Modal>
+              )
+            )}
+          </details>
+        )
+      })}
     </div>
   )
 }

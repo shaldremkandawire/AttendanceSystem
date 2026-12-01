@@ -5,8 +5,14 @@ import dynamic from 'next/dynamic'
 import { useState } from 'react'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
 import { CheckCircle, QrCode } from 'lucide-react'
-import { useApiAction } from '@/lib/api/hooks'
-import { describeError } from '@/lib/api/errors'
+import { DATA_SOURCE, getApi } from '@/lib/api/client'
+import { useApiAction, invalidate } from '@/lib/api/hooks'
+import {
+  describeError,
+  isNotFoundError,
+  isTransientNetworkError,
+  isUnauthenticatedError,
+} from '@/lib/api/errors'
 import type {
   AttendanceAction,
   AttendanceFailureCode,
@@ -14,12 +20,15 @@ import type {
   AttendanceResult,
   MyWorkContext,
 } from '@/lib/domain/types'
-import { formatDuration, formatTime, localTime, minutesBetween } from '@/lib/time'
+import { formatDistance, formatDuration, formatTime, localTime, minutesBetween } from '@/lib/time'
 import { Heading, Panel, Status } from './work-ui'
 import { useShell } from './shell'
 import { BREAK_APPLIES_AFTER_MINUTES } from '@/lib/attendance/logic'
+import { pendingDraftKey, readDraft, type AttendanceDraft } from '@/lib/attendance/drafts'
 
 const Camera = dynamic(() => import('./camera'), { ssr: false })
+const QR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+
 const messages: Record<AttendanceFailureCode, string> = {
   outside_boundary:
     'Your location is outside the workplace boundary. Move closer or request a correction.',
@@ -28,24 +37,19 @@ const messages: Record<AttendanceFailureCode, string> = {
   invalid_pin: 'That PIN does not match an active workplace. Check the digits and try again.',
   workplace_not_assigned:
     'This is not your assigned workplace. Check your assignment with your supervisor.',
+  employment_inactive: 'Your employee record is not active for this work date.',
+  no_eligible_shift: 'No eligible scheduled shift was found for this clock-in time.',
+  stale_location:
+    'The location reading expired before confirmation. Capture a fresh location or request a correction.',
   duplicate_check_in: 'A check-in already exists. Review your history before trying again.',
   already_complete: 'This shift already has a check-out.',
   no_open_check_in: 'No open check-in was found for this shift.',
   rate_limited: 'Too many PIN attempts. Wait before trying again.',
 }
-type Draft = { at: string; action: AttendanceAction; date: string; time: string }
-const draftKey = (work: MyWorkContext, user: string) =>
-  `worksure.pending:${work.organisation.id}:${work.employee.id}:${user}`
-function readDraft(key: string): Draft | null {
-  try {
-    return JSON.parse(localStorage.getItem(key) || 'null')
-  } catch {
-    return null
-  }
-}
+
 export function Pending({ work }: { work: MyWorkContext }) {
   const { session } = useShell(),
-    key = draftKey(work, session.user.id),
+    key = pendingDraftKey(work.organisation.id, work.employee.id, session.user.id),
     [draft, setDraft] = useState(() => readDraft(key)),
     { run, pending } = useApiAction()
   if (!draft) return null
@@ -61,7 +65,7 @@ export function Pending({ work }: { work: MyWorkContext }) {
         onClick={async () => {
           const result = await run(
             (api) =>
-              api.createCorrection({
+              api.createCorrection(work.organisation.slug, {
                 date: draft.date,
                 type: 'connection_failed',
                 reason: `Offline ${draft.action === 'check_in' ? 'check-in' : 'check-out'} captured at ${draft.at} (device time). Please review.`,
@@ -85,6 +89,7 @@ export function Pending({ work }: { work: MyWorkContext }) {
     </div>
   )
 }
+
 export function Clock({
   work,
   action,
@@ -102,17 +107,69 @@ export function Clock({
     [pin, setPin] = useState(''),
     [phase, setPhase] = useState(''),
     [error, setError] = useState(''),
+    [reviewRequired, setReviewRequired] = useState(false),
+    [canRequestCorrection, setCanRequestCorrection] = useState(false),
     [expired, setExpired] = useState(false),
+    [pendingRequestId, setPendingRequestId] = useState<string | null>(null),
     [result, setResult] = useState<Extract<AttendanceResult, { ok: true }> | null>(null),
     [version, setVersion] = useState(0)
   const { run, pending } = useApiAction(),
     tz = work.organisation.timezone,
     name = action === 'check_in' ? 'Check in' : 'Check out',
-    key = draftKey(work, session.user.id)
+    key = pendingDraftKey(work.organisation.id, work.employee.id, session.user.id)
+
+  function applyOutcome(outcome: AttendanceResult) {
+    setPendingRequestId(null)
+    if (outcome.ok) {
+      setReviewRequired(false)
+      setCanRequestCorrection(false)
+      setError('')
+      setResult(outcome)
+    } else {
+      setReviewRequired(outcome.verificationStatus === 'REVIEW_REQUIRED')
+      setCanRequestCorrection(Boolean(outcome.canRequestCorrection))
+      const distanceNote =
+        outcome.distanceMeters !== undefined && outcome.radiusMeters !== undefined
+          ? ` (${formatDistance(outcome.distanceMeters)} away; limit ${outcome.radiusMeters} m)`
+          : ''
+      setError(`${messages[outcome.code]}${distanceNote}`)
+    }
+  }
+
+  async function checkReceipt(requestId: string) {
+    if (phase || pending) return
+    setPhase('Checking attempt status…')
+    try {
+      const api = await getApi()
+      const receipt = await api.getAttendanceReceiptByRequest(work.organisation.slug, requestId)
+      await invalidate('my-attendance', 'attendance', 'attempts', 'dashboard-summary')
+      applyOutcome(receipt)
+    } catch (e) {
+      if (isNotFoundError(e)) {
+        setPendingRequestId(null)
+        setError('The earlier attempt did not reach the server. You can try again now.')
+      } else {
+        setExpired(isUnauthenticatedError(e))
+        setError(describeError(e).description)
+      }
+    } finally {
+      setPhase('')
+    }
+  }
+
   async function submit(credential: string) {
     if (phase || pending) return
     setError('')
+    setReviewRequired(false)
+    setCanRequestCorrection(false)
+    setExpired(false)
     setScanning(false)
+
+    if (DATA_SOURCE === 'api' && method === 'qr' && !QR_TOKEN_PATTERN.test(credential.trim())) {
+      setError('This is not a valid workplace QR code. Scan the Nthawi poster again.')
+      return
+    }
+
     setPhase('Checking your location…')
     const at = new Date().toISOString()
     if (!navigator.onLine) {
@@ -131,7 +188,7 @@ export function Clock({
             date: shiftDate,
             time: localTime(at, tz),
             action,
-          } satisfies Draft),
+          } satisfies AttendanceDraft),
         )
         setVersion((v) => v + 1)
         setError(
@@ -145,60 +202,114 @@ export function Clock({
       setPhase('')
       return
     }
+
+    if (!('geolocation' in navigator)) {
+      setError('Location services are not supported on this browser or device.')
+      setPhase('')
+      return
+    }
+
+    let pos: GeolocationPosition
     try {
-      const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
+      pos = await new Promise<GeolocationPosition>((resolve, reject) =>
         navigator.geolocation.getCurrentPosition(resolve, reject, {
           enableHighAccuracy: true,
           timeout: 15000,
           maximumAge: 0,
         }),
       )
-      setPhase('Submitted · awaiting confirmation…')
-      const outcome = await run(
-        (api) =>
-          api.submitAttendance({
-            action,
-            method,
-            credential,
-            position: {
-              latitude: pos.coords.latitude,
-              longitude: pos.coords.longitude,
-              accuracyMeters: pos.coords.accuracy,
-            },
-            deviceTime: at,
-          }),
-        {
-          invalidate: ['my-attendance', 'attendance', 'attempts'],
-          onError: (e) => {
-            const detail = describeError(e)
-            setExpired(detail.code === 'unauthenticated')
-            setError(
-              detail.code === 'network' || detail.code === 'timeout'
-                ? 'Confirmation did not arrive. Check your history before trying again.'
-                : detail.description,
-            )
-          },
-        },
-      )
-      if (outcome.ok) {
-        if (outcome.data.ok) setResult(outcome.data)
-        else setError(messages[outcome.data.code])
-      }
     } catch (e) {
+      const geoCode = (e as GeolocationPositionError)?.code
       setError(
-        (e as GeolocationPositionError)?.code === 1
+        geoCode === 1
           ? 'Location permission denied. Allow location in browser settings and try again.'
           : 'Could not get a fresh GPS reading. Check location services and try again.',
       )
-    } finally {
       setPhase('')
+      return
     }
+
+    const capturedAt = new Date(
+      Number.isFinite(pos.timestamp) && pos.timestamp > 0 ? pos.timestamp : Date.now(),
+    ).toISOString()
+    const clientRequestId = crypto.randomUUID()
+    setPhase('Submitted · awaiting confirmation…')
+
+    const outcome = await run(
+      (api) =>
+        api.submitAttendance(work.organisation.slug, {
+          action,
+          method,
+          credential: credential.trim(),
+          clientRequestId,
+          workplaceId: work.workplace?.id,
+          position: {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracyMeters: pos.coords.accuracy,
+          },
+          deviceTime: capturedAt,
+        }),
+      {
+        invalidate: ['my-attendance', 'attendance', 'attempts', 'dashboard-summary'],
+        onError: () => {},
+      },
+    )
+
+    if (outcome.ok) {
+      applyOutcome(outcome.data)
+      setPhase('')
+      return
+    }
+
+    const err = outcome.error
+    if (DATA_SOURCE === 'api' && isTransientNetworkError(err)) {
+      setPendingRequestId(clientRequestId)
+      try {
+        const api = await getApi()
+        const reconciled = await api.getAttendanceReceiptByRequest(
+          work.organisation.slug,
+          clientRequestId,
+        )
+        await invalidate('my-attendance', 'attendance', 'attempts', 'dashboard-summary')
+        applyOutcome(reconciled)
+      } catch (reconcileError) {
+        if (isNotFoundError(reconcileError)) {
+          setPendingRequestId(null)
+          setError('The connection dropped before reaching the server. Please try again.')
+        } else {
+          setError(
+            'Confirmation did not arrive yet. Check attempt status or your attendance history before trying again.',
+          )
+        }
+      }
+    } else {
+      const detail = describeError(err)
+      setExpired(isUnauthenticatedError(err))
+      setError(
+        isTransientNetworkError(err)
+          ? 'Confirmation did not arrive. Check your history before trying again.'
+          : detail.description,
+      )
+    }
+    setPhase('')
   }
-  const record = result?.record,
-    gross =
-      record?.checkIn && record.checkOut
-        ? minutesBetween(record.checkIn.at, record.checkOut.at)
+
+  const record = result?.record
+  const durationMinutes =
+    DATA_SOURCE === 'api'
+      ? record?.grossDurationSeconds !== null && record?.grossDurationSeconds !== undefined
+        ? Math.round(record.grossDurationSeconds / 60)
         : null
+      : record?.checkIn && record.checkOut
+        ? (() => {
+            const gross = minutesBetween(record.checkIn.at, record.checkOut.at)
+            return gross > BREAK_APPLIES_AFTER_MINUTES
+              ? Math.max(0, gross - record.breakMinutes)
+              : gross
+          })()
+        : null
+
   return (
     <>
       <Heading title="Time clock" note={work.workplace?.name || 'No workplace assigned'} />
@@ -212,14 +323,13 @@ export function Clock({
           <p>
             In {formatTime(record.checkIn?.at, tz)} · Out {formatTime(record.checkOut?.at, tz)}
           </p>
-          {gross !== null && (
+          {result.distanceMetres !== undefined && (
+            <p className="caption">Verified {formatDistance(result.distanceMetres)} from site.</p>
+          )}
+          {durationMinutes !== null && (
             <p>
-              Recorded hours:{' '}
-              {formatDuration(
-                gross > BREAK_APPLIES_AFTER_MINUTES
-                  ? Math.max(0, gross - record.breakMinutes)
-                  : gross,
-              )}
+              {DATA_SOURCE === 'api' ? 'Gross elapsed hours' : 'Recorded hours'}:{' '}
+              {formatDuration(durationMinutes)}
             </p>
           )}
           <Status value={result.status} />{' '}
@@ -305,9 +415,29 @@ export function Clock({
           )}
           <p role="status">{phase}</p>
           {error && (
-            <p role="alert" className="error">
+            <div role="alert" className="error">
+              {reviewRequired && <strong>Review required: </strong>}
               {error} {expired && <Link href="/sign-in">Sign in again</Link>}
-            </p>
+              {pendingRequestId && (
+                <div className="row" style={{ marginTop: '0.5rem' }}>
+                  <button
+                    type="button"
+                    className="btn outline"
+                    disabled={!!phase || pending}
+                    onClick={() => void checkReceipt(pendingRequestId)}
+                  >
+                    Check attempt status
+                  </button>
+                </div>
+              )}
+              {canRequestCorrection && (
+                <div style={{ marginTop: '0.5rem' }}>
+                  <Link className="text-link" href="/employee/history?action=correct-shift">
+                    Request a correction →
+                  </Link>
+                </div>
+              )}
+            </div>
           )}
         </Panel>
       )}

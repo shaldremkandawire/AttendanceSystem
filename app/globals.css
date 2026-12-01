@@ -1,7 +1,7 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
-@import './worksure.css';
+@import './nthawi.css';
 
 @custom-variant dark (&:is(.dark *));
 
@@ -191,6 +191,28 @@
 }
 @utility safe-bottom {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.scroll-reveal-root {
+  display: contents;
+}
+
+.scroll-reveal-item {
+  transition-property: opacity, transform;
+  transition-duration: 900ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: var(--scroll-reveal-delay, 0ms);
+}
+
+.scroll-reveal-item[data-scroll-reveal-state='pending'] {
+  opacity: 0;
+  transform: translate3d(0, 16px, 0);
+  transition: none;
+}
+
+.scroll-reveal-item[data-scroll-reveal-state='visible'] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
 @media (prefers-reduced-motion: reduce) {

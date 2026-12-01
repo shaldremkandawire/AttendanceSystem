@@ -3,11 +3,23 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { useNotifications, usePayments, usePlans, useSubscription } from '@/lib/api/hooks'
+import {
+  useAuditLogs,
+  useEmployees,
+  useNotifications,
+  useOnboarding,
+  useOrganisation,
+  usePayments,
+  usePlans,
+  useSchedules,
+  useSubscription,
+  useWorkplaces,
+} from '@/lib/api/hooks'
+import { DATA_SOURCE } from '@/lib/api/client'
 import { formatMoney, formatPlanPrice, formatPlanRange } from '@/lib/config/plans'
 import type { Organisation, Payment, PaymentMethod, PlanId } from '@/lib/domain/types'
+import { formatDateTime } from '@/lib/time'
 import { useShell } from './shell'
-import { useRoster } from './attendance-data'
 import {
   Action,
   badge,
@@ -26,6 +38,7 @@ import {
 import { EmployeeForm, ScheduleForm, WorkplaceForm } from './workforce-forms'
 import { Poster } from './workplace-location'
 import { Contact } from './marketing'
+import { AccountSecurityPanel } from './account'
 
 export function Payments({
   payments,
@@ -110,6 +123,7 @@ export function SubscriptionView() {
         </p>
       </Panel>
       <Panel title="Available plans">
+        <p className="caption">All plan prices and payment amounts are shown in whole MWK.</p>
         <Grid
           headers={['Plan', 'Allowance', 'Monthly price']}
           rows={plans.data!.map((p) => [p.name, formatPlanRange(p), formatPlanPrice(p)])}
@@ -117,8 +131,9 @@ export function SubscriptionView() {
       </Panel>
       <Panel title="Manual payment">
         <p>
-          After paying by bank transfer or mobile money, submit the transaction reference. Your plan
-          changes only after confirmation.
+          After paying by bank transfer or mobile money, submit the transaction reference for
+          manual review. Submitting a reference records it as awaiting confirmation and does not
+          initiate a transfer.
         </p>
         <Modal label="Submit payment reference">
           {(done) => (
@@ -144,8 +159,19 @@ export function SubscriptionView() {
                     ['mobile_money_manual', 'Mobile money'],
                   ],
                 },
-                { name: 'reference', label: 'Transaction reference' },
+                {
+                  name: 'reference',
+                  label: 'Transaction reference',
+                  maxLength: 120,
+                  hint: '3 to 120 characters from your transfer receipt.',
+                },
               ]}
+              validate={(v) => {
+                if (!v.planId) return 'Choose a plan.'
+                if (v.reference.length < 3 || v.reference.length > 120) {
+                  return 'Transaction reference must be between 3 and 120 characters.'
+                }
+              }}
               submit={(api, v) =>
                 api.submitPayment(slug, {
                   planId: v.planId as PlanId,
@@ -171,15 +197,21 @@ export function Notifications() {
     q = useNotifications(slug),
     [filter, setFilter] = useState('')
   if (waiting(q)) return <Wait queries={[q]} />
+  const unreadCount = q.data!.filter((n) => !n.readAt).length
   const items = q.data!.filter((n) => !filter || !n.readAt)
   return (
     <>
-      <Heading title="Notifications" note="Recent attendance and account updates.">
-        <Action
-          label="Mark all read"
-          refresh={['notifications']}
-          submit={(api) => api.markNotificationsRead(slug, 'all')}
-        />
+      <Heading
+        title="Notifications"
+        note={`Recent attendance and account updates · ${unreadCount} unread (showing up to latest 200).`}
+      >
+        {unreadCount > 0 && (
+          <Action
+            label="Mark all read"
+            refresh={['notifications']}
+            submit={(api) => api.markNotificationsRead(slug, 'all')}
+          />
+        )}
       </Heading>
       <Panel title="Inbox">
         <Filter
@@ -222,8 +254,8 @@ function OrgForm({ org, done }: { org: Organisation; done?: () => void }) {
   return (
     <Form
       fields={[
-        { name: 'name', label: 'Organisation name', value: org.name },
-        { name: 'industry', label: 'Industry', value: org.industry, optional: true },
+        { name: 'name', label: 'Organisation name', value: org.name, maxLength: 120 },
+        { name: 'industry', label: 'Industry', value: org.industry, optional: true, maxLength: 120 },
         { name: 'contactEmail', type: 'email', label: 'Contact email', value: org.contactEmail },
         {
           name: 'contactPhone',
@@ -231,6 +263,7 @@ function OrgForm({ org, done }: { org: Organisation; done?: () => void }) {
           label: 'Contact phone',
           value: org.contactPhone,
           optional: true,
+          maxLength: 40,
         },
         {
           name: 'timezone',
@@ -240,6 +273,15 @@ function OrgForm({ org, done }: { org: Organisation; done?: () => void }) {
         },
       ]}
       validate={(v) => {
+        if (v.name.length < 2 || v.name.length > 120) {
+          return 'Organisation name must be between 2 and 120 characters.'
+        }
+        if (v.industry && v.industry.length > 120) {
+          return 'Industry must be 120 characters or fewer.'
+        }
+        if (v.contactPhone && v.contactPhone.length > 40) {
+          return 'Contact phone must be 40 characters or fewer.'
+        }
         try {
           new Intl.DateTimeFormat('en', { timeZone: v.timezone })
         } catch {
@@ -247,17 +289,20 @@ function OrgForm({ org, done }: { org: Organisation; done?: () => void }) {
         }
       }}
       submit={(api, v) => api.updateOrganisation(slug, v)}
-      refresh={['organisation', 'session']}
+      refresh={['organisation', 'onboarding', 'session']}
       done={done}
       success="Organisation saved"
     />
   )
 }
 export function SettingsView() {
-  const { slug, session, base } = useShell(),
-    r = useRoster()
-  if (waiting(...r.queries)) return <Wait queries={r.queries} />
-  const org = r.org.data!,
+  const { slug, base, owner } = useShell()
+  const orgQuery = useOrganisation(slug)
+  const auditQuery = useAuditLogs(slug, owner)
+  if (waiting(orgQuery) || (owner && waiting(auditQuery))) {
+    return <Wait queries={owner ? [orgQuery, auditQuery] : [orgQuery]} />
+  }
+  const org = orgQuery.data!,
     settings = org.settings,
     keys = [
       'allowPinEntry',
@@ -283,59 +328,85 @@ export function SettingsView() {
         <OrgForm org={org} />
       </Panel>
       <Panel title="Workspace preferences">
-        <Form
-          fields={[
-            {
-              group: 'Attendance verification',
-              name: 'minGpsAccuracyMeters',
-              type: 'number',
-              label: 'Maximum GPS uncertainty (metres)',
-              min: 1,
-              max: 500,
-              value: settings.minGpsAccuracyMeters,
-            },
-            ...keys.map((k, i) => ({
-              group: k === 'allowPinEntry' ? 'Attendance verification' : 'Notification delivery',
-              name: k,
-              label: labels[i],
-              type: 'checkbox',
-              value: settings[k] ? 'on' : '',
-            })),
-          ]}
-          submit={(api, v) =>
-            api.updateOrganisation(slug, {
-              settings: {
-                minGpsAccuracyMeters: Number(v.minGpsAccuracyMeters),
-                ...Object.fromEntries(keys.map((k) => [k, v[k] === 'on'])),
+        {DATA_SOURCE === 'sample' ? (
+          <Form
+            fields={[
+              {
+                group: 'Attendance verification',
+                name: 'minGpsAccuracyMeters',
+                type: 'number',
+                label: 'Maximum GPS uncertainty (metres)',
+                min: 1,
+                max: 500,
+                value: settings.minGpsAccuracyMeters,
               },
-            })
-          }
-          refresh={['organisation', 'my-work']}
-          success="Preferences saved"
-        />
+              ...keys.map((k, i) => ({
+                group: k === 'allowPinEntry' ? 'Attendance verification' : 'Notification delivery',
+                name: k,
+                label: labels[i],
+                type: 'checkbox',
+                value: settings[k] ? 'on' : '',
+              })),
+            ]}
+            submit={(api, v) =>
+              api.updateOrganisation(slug, {
+                settings: {
+                  minGpsAccuracyMeters: Number(v.minGpsAccuracyMeters),
+                  ...Object.fromEntries(keys.map((k) => [k, v[k] === 'on'])),
+                },
+              })
+            }
+            refresh={['organisation', 'my-work']}
+            success="Preferences saved"
+          />
+        ) : (
+          <>
+            <dl className="facts">
+              <dt>Country</dt>
+              <dd>{org.country}</dd>
+              <dt>Workplace PIN length</dt>
+              <dd>{settings.pinLength} digits</dd>
+              <dt>PIN entry fallback</dt>
+              <dd>{settings.allowPinEntry ? 'Allowed' : 'Disabled'}</dd>
+              <dt>Default maximum GPS uncertainty</dt>
+              <dd>{settings.minGpsAccuracyMeters} m</dd>
+              <dt>Late arrival notifications</dt>
+              <dd>{settings.notifyLateArrivals ? 'Enabled' : 'Disabled'}</dd>
+              <dt>Missed check-out notifications</dt>
+              <dd>{settings.notifyMissedCheckouts ? 'Enabled' : 'Disabled'}</dd>
+              <dt>Correction request notifications</dt>
+              <dd>{settings.notifyCorrectionRequests ? 'Enabled' : 'Disabled'}</dd>
+              <dt>Daily summary email</dt>
+              <dd>{settings.dailySummaryEmail ? 'Enabled' : 'Disabled'}</dd>
+            </dl>
+            <p className="caption">
+              Organisation-level attendance and notification defaults are managed by the API in this
+              release. Geofence radius and GPS uncertainty can be customised per workplace.
+            </p>
+          </>
+        )}
       </Panel>
       <Panel title="Team roles">
         <Link className="text-link" href={`${base}/employees`}>
           Manage employee and supervisor roles →
         </Link>
       </Panel>
-      <Panel title="Your account">
-        <Form
-          fields={[
-            { name: 'fullName', label: 'Full name', value: session.user.fullName },
-            {
-              name: 'phone',
-              label: 'Phone',
-              type: 'tel',
-              optional: true,
-              value: session.user.phone,
-            },
-          ]}
-          submit={(api, v) => api.updateProfile({ fullName: v.fullName, phone: v.phone })}
-          refresh={['session']}
-          success="Profile updated"
-        />
-      </Panel>
+      {owner && (
+        <Panel title="Audit log">
+          <p className="caption">Showing up to the latest 100 security and setup events.</p>
+          <Grid
+            headers={['Time', 'Action', 'Resource ID', 'Actor ID']}
+            rows={(auditQuery.data ?? []).map((entry) => [
+              formatDateTime(entry.createdAt, org.timezone),
+              entry.action,
+              entry.resourceId,
+              entry.actorUserId ?? 'System',
+            ])}
+            empty="No audit events recorded yet."
+          />
+        </Panel>
+      )}
+      <AccountSecurityPanel />
     </>
   )
 }
@@ -363,14 +434,19 @@ export function Help() {
 }
 export function Onboarding() {
   const { slug, base } = useShell(),
-    r = useRoster(),
     router = useRouter()
-  if (waiting(...r.queries)) return <Wait queries={r.queries} />
-  const org = r.org.data!,
+  const orgQuery = useOnboarding(slug),
+    workplacesQuery = useWorkplaces(slug),
+    schedulesQuery = useSchedules(slug),
+    employeesQuery = useEmployees(slug)
+  if (waiting(orgQuery, workplacesQuery, schedulesQuery, employeesQuery)) {
+    return <Wait queries={[orgQuery, workplacesQuery, schedulesQuery, employeesQuery]} />
+  }
+  const org = orgQuery.data!,
     step = org.onboardingStep,
-    workplaces = r.workplaces.data!,
-    schedules = r.schedules.data!,
-    employees = r.employees.data!
+    workplaces = workplacesQuery.data!,
+    schedules = schedulesQuery.data!,
+    employees = employeesQuery.data!
   const steps = ['organisation', 'workplace', 'hours', 'employees', 'qr', 'done'] as const
   const labels = [
     'Organisation profile',
@@ -382,6 +458,7 @@ export function Onboarding() {
   ]
   const index = steps.indexOf(step),
     next = steps[index + 1]
+  const canComplete = workplaces.length > 0 && schedules.length > 0 && employees.length > 0
   const ready =
     step === 'workplace'
       ? workplaces.length > 0
@@ -389,7 +466,9 @@ export function Onboarding() {
         ? schedules.length > 0
         : step === 'employees'
           ? employees.length > 0
-          : true
+          : step === 'qr'
+            ? canComplete
+            : true
   return (
     <>
       <Heading title="Workspace setup" note={`Step ${index + 1} of 6 · ${org.name}`} />
@@ -402,12 +481,21 @@ export function Onboarding() {
       </ol>
       <Panel title={labels[index]}>
         {step === 'organisation' && <OrgForm org={org} />}
-        {step === 'workplace' &&
-          (workplaces.length ? (
-            <p>{workplaces[0].name} is ready.</p>
-          ) : (
-            <WorkplaceForm done={() => {}} />
-          ))}
+        {step === 'workplace' && (
+          <>
+            {DATA_SOURCE === 'api' && (
+              <details style={{ marginBottom: '1rem' }}>
+                <summary>Review organisation details ({org.name})</summary>
+                <OrgForm org={org} />
+              </details>
+            )}
+            {workplaces.length ? (
+              <p>{workplaces[0].name} is ready.</p>
+            ) : (
+              <WorkplaceForm done={() => {}} />
+            )}
+          </>
+        )}
         {step === 'hours' &&
           (schedules.length ? (
             <p>
@@ -428,7 +516,7 @@ export function Onboarding() {
           {next && ready && (
             <Action
               label={step === 'qr' ? 'Complete setup' : 'Continue setup'}
-              refresh={['organisation']}
+              refresh={['organisation', 'onboarding']}
               submit={(api) => api.setOnboardingStep(slug, next)}
             />
           )}

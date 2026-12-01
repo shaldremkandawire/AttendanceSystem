@@ -53,6 +53,15 @@ export interface OrganisationSettings {
   dailySummaryEmail: boolean
 }
 
+export interface AuditLogEntry {
+  id: ID
+  organisationId: ID
+  actorUserId: ID | null
+  action: string
+  resourceId: ID
+  createdAt: ISODateTime
+}
+
 export interface Organisation {
   id: ID
   slug: string
@@ -71,7 +80,7 @@ export interface Organisation {
 
 export interface WorkplaceCredentials {
   qrToken: string
-  pin: string
+  pin?: string
   updatedAt: ISODateTime
 }
 
@@ -82,6 +91,7 @@ export interface WorkplaceSummary {
   latitude: number
   longitude: number
   radiusMeters: number
+  maxAccuracyMetres?: number
   geofenceEnabled: boolean
 }
 
@@ -116,6 +126,7 @@ export type EmployeeRole = 'employee' | 'supervisor'
 export interface Employee {
   id: ID
   organisationId: ID
+  membershipId?: ID | null
   fullName: string
   email: string
   phone?: string
@@ -165,6 +176,13 @@ export interface AttendanceRecord {
   scheduledEnd: TimeOfDay
   graceMinutes: number
   breakMinutes: number
+  timezone?: string
+  scheduledStartAt?: ISODateTime
+  scheduledEndAt?: ISODateTime
+  serverAttendanceStatus?: AttendanceStatus
+  arrivalStatus?: 'ON_TIME' | 'LATE' | 'NOT_RECORDED'
+  sessionStatus?: 'OPEN' | 'COMPLETED' | 'INCOMPLETE' | null
+  grossDurationSeconds?: number | null
   checkIn?: AttendanceEvent
   checkOut?: AttendanceEvent
   /** What was recorded before a correction was approved. Never overwritten. */
@@ -193,6 +211,9 @@ export type AttemptFailure =
   | 'invalid_qr'
   | 'invalid_pin'
   | 'workplace_not_assigned'
+  | 'employment_inactive'
+  | 'no_eligible_shift'
+  | 'stale_location'
 
 /** A rejected attendance attempt, kept so owners can follow up. */
 export interface AttendanceAttempt {
@@ -202,7 +223,7 @@ export interface AttendanceAttempt {
   workplaceId: ID | null
   at: ISODateTime
   action: AttendanceAction
-  reason: AttemptFailure
+  reason: AttemptFailure | string
   distanceMeters?: number
 }
 
@@ -221,6 +242,10 @@ export interface AttendanceSubmission {
   credential: string
   position: DevicePosition
   deviceTime: ISODateTime
+  /** Stable UUID idempotency key for Contract v1 clock attempts. */
+  clientRequestId?: string
+  /** Workplace UUID required when clocking with PIN on Contract v1. */
+  workplaceId?: ID
   /** True when the attempt was stored on the device and sent later. */
   capturedOffline?: boolean
 }
@@ -235,14 +260,21 @@ export type AttendanceFailureCode =
 export type AttendanceResult =
   | {
       ok: true
+      attemptId?: ID
       action: AttendanceAction
       record: AttendanceRecord
       workplaceName: string
       status: AttendanceStatus
+      distanceMetres?: number
+      verificationStatus?: 'ACCEPTED'
     }
   | {
       ok: false
+      attemptId?: ID
+      verificationStatus?: 'REJECTED' | 'REVIEW_REQUIRED'
       code: AttendanceFailureCode
+      canRetry?: boolean
+      canRequestCorrection?: boolean
       distanceMeters?: number
       radiusMeters?: number
       record?: AttendanceRecord
@@ -270,6 +302,8 @@ export interface CorrectionRequest {
   id: ID
   organisationId: ID
   employeeId: ID
+  workplaceId?: ID
+  requestedBy?: ID
   date: ISODate
   type: CorrectionType
   proposedCheckIn?: TimeOfDay
@@ -329,7 +363,13 @@ export interface Plan {
   monthlyPrice: number | null
 }
 
-export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'suspended' | 'cancelled'
+export type SubscriptionStatus =
+  | 'trialing'
+  | 'active'
+  | 'past_due'
+  | 'suspended'
+  | 'cancelled'
+  | 'expired'
 
 export interface Subscription {
   organisationId: ID
@@ -435,7 +475,9 @@ export interface WorkplaceInput {
   latitude: number
   longitude: number
   radiusMeters: number
+  maxAccuracyMetres?: number
   geofenceEnabled: boolean
+  timezone?: string
   status?: 'active' | 'inactive'
 }
 
@@ -446,11 +488,32 @@ export type OrganisationPatch = Partial<
 > & { settings?: Partial<OrganisationSettings> }
 
 export interface RegistrationInput {
-  organisationName: string
+  organisationName?: string
   fullName: string
   email: string
   phone?: string
   password: string
+}
+
+export interface DashboardSummary {
+  expected: number
+  checkedIn: number
+  onTime: number
+  late: number
+  absent: number
+  overdue: number
+  notYet: number
+  working: number
+  incomplete: number
+  checkedOut: number
+  grossDurationSeconds: number
+  attendancePercent: number | null
+  punctualityPercent: number | null
+}
+
+export interface DashboardTrendRow extends DashboardSummary {
+  date: ISODate
+  workplaceId: ID
 }
 
 export interface Invitation {

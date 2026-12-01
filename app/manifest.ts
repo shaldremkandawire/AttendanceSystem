@@ -10,8 +10,8 @@ export default function manifest(): MetadataRoute.Manifest {
     background_color: '#f5f3ed',
     theme_color: '#0f6b47',
     icons: [
-      { src: '/worksure-192.png', sizes: '192x192', type: 'image/png' },
-      { src: '/worksure-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      { src: '/nthawi-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/nthawi-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
   }
 }
