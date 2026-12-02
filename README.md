@@ -16,7 +16,7 @@ Open **http://localhost:3000** for the public site, or **http://localhost:3000/p
 
 ## Workplace tour
 
-The landing page includes a self-hosted, 63-second workplace tour with English captions and a transcript. The film pairs illustrative workplace footage with attendance screens. Presenter and shop-floor footage: [Anthony Shkraba Production](https://www.pexels.com/video/a-man-walking-and-talking-in-the-camera-while-holding-a-notebook-and-a-pen-8135871/) and Tiger Lily ([entrance](https://www.pexels.com/video/men-talking-while-walking-in-the-warehouse-4280746/), [aisle](https://www.pexels.com/video/man-doing-inventory-at-the-warehouse-in-his-digital-tablet-4292582/), [supervisor](https://www.pexels.com/video/men-having-a-conversation-at-work-in-the-warehouse-4293549/), [closing](https://www.pexels.com/video/men-in-the-warehouse-having-a-discussion-4280924/)), under the [Pexels license](https://www.pexels.com/license/). The original script uses [Piper Joe](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/joe/medium/MODEL_CARD) voice-over. The people shown are actors, not Nthawi customers.
+The landing page includes a self-hosted, 32-second product advert with English captions and a transcript. Screens captured in the fictional demo workspace follow Thandiwe’s 07:30 shift at Area 3 Shop, from PIN check-in and location verification to the owner’s filtered CSV export. The clock-in guide is a short cut of the same sequence. Both play on demand and can be followed without sound.
 
 ## Choose the data source
 

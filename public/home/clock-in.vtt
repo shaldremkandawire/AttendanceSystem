@@ -1,7 +1,12 @@
 WEBVTT
 
-00:00:00.000 --> 00:00:06.757
-She scans the workplace code, or enters its PIN. Both check her phone’s location against the shop boundary.
+00:00:00.000 --> 00:00:04.500
+Scan the workplace QR code or tap Enter PIN.
 
-00:00:06.937 --> 00:00:11.012
-The app checks at clock time. It doesn’t follow her down the aisle.
+00:00:04.500 --> 00:00:09.500
+Enter the shop PIN and tap Check in with PIN.
+Nthawi checks the phone against the workplace boundary.
+
+00:00:09.500 --> 00:00:14.500
+The receipt shows 07:30, On time and Verified.
+Location is checked at clock-in and clock-out only.

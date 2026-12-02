@@ -1,14 +1,11 @@
-import Link from 'next/link'
 import {
   ArrowUpRightIcon,
   ClockIcon,
   PlusIcon,
 } from '@heroicons/react/24/outline'
-import { Brand } from './brand'
+import { MarketingNavigation } from './marketing-navigation'
 import { WordmarkFooter } from './ui/wordmark-footer'
 import { LiveComparingPlans } from './plans-catalogue'
-import { MarketingPageMotion, MotionSection } from './ui/marketing-motion'
-import { ScrollPlayVideo } from './ui/scroll-play-video'
 import { TRIAL_DAYS } from '@/lib/config/plans'
 import { SITE } from '@/lib/config/site'
 
@@ -28,43 +25,38 @@ export function WorkplaceTour() {
   return (
     <figure className="workplace-tour" id="tour">
       <figcaption>
-        <time className="market-tag" dateTime="PT1M3S"><ClockIcon aria-hidden="true" /> 63 sec</time>
+        <strong>A shift with Nthawi</strong>
+        <time className="market-tag" dateTime="PT32S"><ClockIcon aria-hidden="true" /> 32 sec</time>
       </figcaption>
-      <ScrollPlayVideo
+      <video
+        controls playsInline preload="none"
         poster="/tour/workplace-tour.webp"
-        src="/tour/workplace-tour.mp4"
-        captions="/tour/workplace-tour.vtt"
-        accessibleLabel="A shift with Nthawi"
-        downloadLabel="Download the workplace tour"
-        width={1280}
-        height={720}
-      />
+        aria-label="A shift with Nthawi"
+        width={1280} height={720}
+      >
+        <source src="/tour/workplace-tour.mp4" type="video/mp4" />
+        <track kind="captions" src="/tour/workplace-tour.vtt" srcLang="en" label="English" />
+        <a href="/tour/workplace-tour.mp4">Download the workplace tour</a>
+      </video>
       <details className="tour-transcript">
         <summary>Read the video transcript</summary>
         <p>
-          Who will open the shop on time? Let’s walk through a shift with Nthawi, the attendance
-          app for Malawian workplaces.
+          Thandiwe’s shift at Area 3 Shop starts at 07:30. On her phone, she taps Clock in.
         </p>
         <p>
-          Here at the entrance, a shop assistant checks the schedule on her phone. Her shift starts
-          at seven thirty.
+          She can scan the workplace QR code or tap Enter PIN. She enters the shop PIN and
+          taps Check in with PIN. Nthawi checks her phone’s location against the workplace boundary.
         </p>
         <p>
-          She scans the workplace code, or enters its PIN. Both check her phone’s location against
-          the shop boundary. The app checks at clock time. It doesn’t follow her down the aisle.
+          Her receipt shows 07:30, On time and Verified. Nthawi checks location at clock-in
+          and clock-out; it doesn’t track her through the day.
         </p>
         <p>
-          On the shop floor, the supervisor sees nine of eleven staff have checked in. One arrived
-          late. Before the lunch rush, he can check who’s due and arrange cover for the counter.
+          The owner opens Attendance records and filters the shift register to Thandiwe and
+          today’s date. One click on Export CSV saves the filtered record for the weekly review.
         </p>
         <p>
-          At closing time, Chikondi forgets to clock out. She proposes five oh five and explains she
-          stayed to lock up. Her supervisor reviews the request. The original record stays visible.
-        </p>
-        <p>
-          In the back office, the owner compares attendance by day. Repeated gaps on busy mornings?
-          Move a shift earlier. That same report helps plan a second shop, with less guesswork about
-          how many people it needs.
+          From the door to the day sheet. Start your free trial at nthawi.tech.
         </p>
       </details>
     </figure>
@@ -73,56 +65,37 @@ export function WorkplaceTour() {
 
 export function PricingMarketing() {
   return (
-    <MarketingPageMotion>
+    <div className="marketing-page">
       <div className="market">
-        <header className="market-header">
-          <Brand />
-          <nav aria-label="Main">
-            <Link href="/#how">How it works</Link>
-            <Link href="/pricing">Pricing</Link>
-            <Link href="/#help">Help</Link>
-          </nav>
-          <div className="market-header-actions">
-            <Link
-              className="market-contact-us"
-              href={SITE.supportEmail ? `mailto:${SITE.supportEmail}` : SITE.supportPhone ? `tel:${SITE.supportPhone}` : '#help'}
-            >
-              Contact us
-            </Link>
-            <Link className="market-sign-in" href="/sign-in">Sign in</Link>
-            <Link className="btn market-download" href="/employee/home">
-              Get the app <span><ArrowUpRightIcon className="size-[18px]" strokeWidth={2.5} aria-hidden="true" /></span>
-            </Link>
-          </div>
-        </header>
+        <MarketingNavigation pricingPage />
         <main id="content">
-        <MotionSection className="market-section" id="pricing">
-          <p className="eyebrow">Subscriptions</p>
-          <div className="pricing-heading">
-            <h1>Pricing for your team.</h1>
-            <ul className="pricing-tags" aria-label="Subscription terms">
-              <li className="market-tag">{TRIAL_DAYS}-day trial</li>
-              <li className="market-tag">Monthly billing</li>
-            </ul>
-          </div>
-          <p>Find your team size, then select a plan to compare costs in Malawi kwacha.</p>
-          <LiveComparingPlans />
-        </MotionSection>
-        <MotionSection className="market-section faq-section" id="help">
-          <div className="faq-intro">
-            <h2>
-              Fair questions.<br />
-              <span>Clear answers.</span>
-            </h2>
-            <a
-              className="faq-contact-link"
-              href={SITE.supportEmail ? `mailto:${SITE.supportEmail}` : SITE.supportPhone ? `tel:${SITE.supportPhone}` : '/sign-in'}
-            >
-              Ask us something else <ArrowUpRightIcon className="size-5" aria-hidden="true" />
-            </a>
-          </div>
-          <MarketingQuestions />
-        </MotionSection>
+          <section className="market-section" id="pricing">
+            <p className="eyebrow">Subscriptions</p>
+            <div className="pricing-heading">
+              <h1>Pricing for your team.</h1>
+              <ul className="pricing-tags" aria-label="Subscription terms">
+                <li className="market-tag">{TRIAL_DAYS}-day trial</li>
+                <li className="market-tag">Monthly billing</li>
+              </ul>
+            </div>
+            <p>Find your team size, then select a plan to compare costs in Malawi kwacha.</p>
+            <LiveComparingPlans />
+          </section>
+          <section className="market-section faq-section" id="help">
+            <div className="faq-intro">
+              <h2>
+                Fair questions.<br />
+                <span>Clear answers.</span>
+              </h2>
+              <a
+                className="faq-contact-link"
+                href={SITE.supportEmail ? `mailto:${SITE.supportEmail}` : SITE.supportPhone ? `tel:${SITE.supportPhone}` : '/sign-in'}
+              >
+                Ask us something else <ArrowUpRightIcon className="size-5" aria-hidden="true" />
+              </a>
+            </div>
+            <MarketingQuestions />
+          </section>
         </main>
         <WordmarkFooter
           name={SITE.name}
@@ -148,7 +121,7 @@ export function PricingMarketing() {
           ]}
         />
       </div>
-    </MarketingPageMotion>
+    </div>
   )
 }
 
