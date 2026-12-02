@@ -22,7 +22,7 @@ export function ClockInPreview() {
           <span className={styles.playIcon}><PlayIcon aria-hidden="true" /></span>
         </button>
       )}
-      <figcaption>At the entrance <span>Clock-in guide · 11 sec</span></figcaption>
+      <figcaption>At the entrance <span>Clock-in guide · 15 sec</span></figcaption>
     </figure>
   )
 }

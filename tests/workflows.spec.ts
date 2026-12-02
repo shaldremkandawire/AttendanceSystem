@@ -92,6 +92,31 @@ test('owner navigation, filters, tenant switch and resumable setup', async ({ pa
   expect(errors).toEqual([])
 })
 
+test('pricing navigation works in the compact menu and the desktop header', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/pricing')
+  const menu = page.getByRole('navigation', { name: 'Main', exact: true })
+  const toggle = page.getByRole('button', { name: 'Open navigation' })
+  await expect(menu).toBeHidden()
+  await toggle.click()
+  await expect(menu.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  await expect(menu.getByRole('link', { name: 'Contact us' })).toBeVisible()
+  await noOverflow(page)
+  await page.keyboard.press('Escape')
+  await expect(toggle).toBeFocused()
+  await expect(menu).toBeHidden()
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await toggle.click()
+  await menu.getByRole('link', { name: 'How it works' }).click()
+  await expect(page).toHaveURL(/\/#how$/)
+  await expect(menu).toBeHidden()
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await expect(menu.getByRole('link', { name: 'Start trial' })).toBeVisible()
+  await menu.getByRole('link', { name: 'Pricing' }).click()
+  await expect(page).toHaveURL(/\/#pricing$/)
+  await noOverflow(page)
+})
+
 test('the landing tour plays inline with timed captions and a readable transcript', async ({
   page,
 }) => {
@@ -99,6 +124,8 @@ test('the landing tour plays inline with timed captions and a readable transcrip
   await page.goto('/')
   const film = page.locator('video')
   await expect(film).toHaveAccessibleName('A shift with Nthawi')
+  await film.scrollIntoViewIfNeeded()
+  expect(await film.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true)
   await film.evaluate(async (video: HTMLVideoElement) => {
     video.muted = true
     video.textTracks[0].mode = 'showing'
@@ -107,12 +134,12 @@ test('the landing tour plays inline with timed captions and a readable transcrip
   await expect
     .poll(() => film.evaluate((video: HTMLVideoElement) => video.currentTime))
     .toBeGreaterThan(0.2)
-  expect(await film.evaluate((video: HTMLVideoElement) => video.duration)).toBeGreaterThan(60)
+  expect(await film.evaluate((video: HTMLVideoElement) => video.duration)).toBeCloseTo(32, 0)
   await expect
     .poll(() => film.evaluate((video: HTMLVideoElement) => video.textTracks[0].cues?.length || 0))
     .toBeGreaterThan(5)
   await page.getByText('Read the video transcript').click()
-  await expect(page.getByText(/In the back office, the owner compares/)).toBeVisible()
+  await expect(page.getByText(/The owner opens Attendance records/)).toBeVisible()
   await noOverflow(page)
 })
 

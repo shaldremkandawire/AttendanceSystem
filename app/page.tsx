@@ -7,11 +7,10 @@ import {
 } from 'lucide-react'
 
 import { Brand } from '@/components/brand'
-import { HomeNavigation } from '@/components/home-navigation'
+import { MarketingNavigation } from '@/components/marketing-navigation'
 import { ClockInPreview } from '@/components/home-tour-preview'
 import { Contact, MarketingQuestions, WorkplaceTour } from '@/components/marketing'
 import { LiveComparingPlans, LiveMarketingPlansGrid } from '@/components/plans-catalogue'
-import { AnimatedHeroWord } from '@/components/ui/marketing-motion'
 import { DATA_SOURCE } from '@/lib/api/client'
 import { DEFAULT_PLANS, TRIAL_DAYS } from '@/lib/config/plans'
 import styles from './home.module.css'
@@ -83,12 +82,12 @@ export default function Home() {
   const sample = DATA_SOURCE === 'sample'
   return (
     <div className={`${styles.home} marketing-page`}>
-      <HomeNavigation />
+      <MarketingNavigation />
       <main id="content">
         <section id="how" className={styles.hero}>
           <div className={styles.heroInner}>
             <div className={styles.heroCopy}>
-              <h1>Know who’s at work.<br /><em><AnimatedHeroWord /></em></h1>
+              <h1>Know who’s at work.<br /><span className={styles.heroAccent}>Even when you are off.</span></h1>
               <div className={styles.heroActions}>
                 <Link className={styles.lightButton} href="/register">Start your free trial <ArrowRight aria-hidden="true" /></Link>
                 <a className={styles.outlineButton} href="#features">Explore <ArrowUpRight aria-hidden="true" /></a>
