@@ -20,9 +20,46 @@ async function openSectionLink(page: Page, group: string, label: string) {
   await link.click()
 }
 async function noOverflow(page: Page) {
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  )
+  const result = await page.evaluate(() => {
+    const viewport = window.innerWidth
+    const width = document.documentElement.scrollWidth
+
+    const overflowing = width > viewport
+      ? Array.from(document.querySelectorAll('body *'))
+          .map(el => {
+            const rect = el.getBoundingClientRect()
+            const style = getComputedStyle(el)
+
+            return {
+              tag: el.tagName,
+              class: el.getAttribute('class'),
+              width: Math.round(rect.width),
+              right: Math.round(rect.right),
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth,
+              minWidth: style.minWidth,
+              whiteSpace: style.whiteSpace,
+              overflowX: style.overflowX,
+              parent: el.parentElement?.getAttribute('class')
+            }
+          })
+          .filter(el => el.right > viewport)
+          .sort((a, b) => b.right - a.right)
+          .slice(0, 20)
+      : []
+
+    return {
+      route: location.pathname,
+      viewport,
+      documentWidth: width,
+      overflowing
+    }
+  })
+
+  expect(
+    result.documentWidth,
+    JSON.stringify(result, null, 2)
+  ).toBeLessThanOrEqual(result.viewport)
 }
 
 test('grace period, overnight absence, GPS quality and export escaping', () => {
