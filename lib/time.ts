@@ -132,11 +132,11 @@ const dateStyles = {
 export function formatDate(date: ISODate, style: keyof typeof dateStyles = 'medium'): string {
   return new Intl.DateTimeFormat(LOCALE, { ...dateStyles[style], timeZone: 'UTC' }).format(
     dateToUtc(date),
-  )
+  ).replaceAll(' ', '\u00a0')
 }
 
 export function formatDateTime(instant: Instant, timezone: string): string {
-  return `${formatDate(localDate(instant, timezone), 'numeric')}, ${localTime(instant, timezone)}`
+  return `${formatDate(localDate(instant, timezone), 'numeric')},\u00a0${localTime(instant, timezone)}`
 }
 
 export function formatDuration(minutes: number | null | undefined): string {

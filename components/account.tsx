@@ -8,8 +8,8 @@ import { ArrowRight } from 'lucide-react'
 import { Brand } from './brand'
 import { Form, Modal, Panel, Wait, type FieldSpec } from './work-ui'
 import { DATA_SOURCE, getApi } from '@/lib/api/client'
-import { isUnauthenticatedError, ApiHttpError } from '@/lib/api/errors'
-import { clearCache } from '@/lib/api/hooks'
+import { ApiError, isUnauthenticatedError, isTransientNetworkError } from '@/lib/api/errors'
+import { clearCache, LOCAL_SIGN_OUT } from '@/lib/api/hooks'
 import { useAuthSession } from '@/lib/api/session'
 import { pendingKeysForSignOut } from '@/lib/attendance/drafts'
 import { home } from '@/lib/navigation'
@@ -27,7 +27,7 @@ const titles: Record<string, string> = {
 const AUTH_TOKEN_PATTERN = /^[a-zA-Z0-9_-]{43}$/
 const INVITE_TOKEN_PATTERN = /^[0-9a-f-]{36}\.[MS][\w-]{43}$/
 
-export function Account({ mode, token }: { mode: string; token: string }) {
+export function Account({ mode, token, admin = false, localSignOut = false }: { mode: string; token: string; admin?: boolean; localSignOut?: boolean }) {
   const router = useRouter()
   const auth = useAuthSession()
   const [message, setMessage] = useState('')
@@ -94,16 +94,15 @@ export function Account({ mode, token }: { mode: string; token: string }) {
           : 'Use 12 to 128 characters.',
     })
   }
-  if (mode === 'sign-in' && DATA_SOURCE === 'api') {
+  if (mode === 'sign-in' && admin) {
     fields.push({
       name: 'otp',
-      label: 'Authenticator code (platform admins)',
-      optional: true,
+      label: 'Authenticator code',
       inputMode: 'numeric',
       pattern: '\\d{6}',
       maxLength: 6,
       autoComplete: 'one-time-code',
-      hint: '6-digit TOTP code required for platform administrator sign-in.',
+      hint: 'Enter the current six-digit code from your authenticator.',
     })
   }
 
@@ -114,8 +113,10 @@ export function Account({ mode, token }: { mode: string; token: string }) {
     <div className="account-page">
       <Brand />
       <main id="content" className="account-card">
-        <p className="eyebrow">Nthawi / {mode === 'preview' ? 'Development' : 'Accounts'}</p>
-        <h1>{titles[mode]}</h1>
+        {!admin && <Link href="/" className="btn outline">← Back to home</Link>}
+        <p className="eyebrow">Nthawi / {mode === 'preview' ? 'Development' : admin ? 'Administration' : 'Accounts'}</p>
+        <h1>{admin ? 'Super Admin sign in' : titles[mode]}</h1>
+        {localSignOut && <p className="notice">Signed out on this device. Server sign-out could not be confirmed. Reconnect before signing in again.</p>}
         {mode === 'preview' ? (
           <>
             <p>
@@ -167,7 +168,7 @@ export function Account({ mode, token }: { mode: string; token: string }) {
         ) : liveTokenError ? (
           <p role="alert">{liveTokenError}</p>
         ) : mode === 'invitation' && !invite.data ? (
-          invite.error ? (
+          isTransientNetworkError(invite.error) ? <Wait queries={[invite]} /> : invite.error ? (
             <div className="notice" role="alert">
               <strong>Invitation unavailable</strong>
               <p>This invitation link is invalid, expired, or has already been used.</p>
@@ -240,27 +241,26 @@ export function Account({ mode, token }: { mode: string; token: string }) {
                       : 'Password must be between 12 and 128 characters.'
                   }
                 }
-                if (mode === 'sign-in' && v.otp && !/^\d{6}$/.test(v.otp)) {
+                if (admin && !/^\d{6}$/.test(v.otp)) {
                   return 'Authenticator code must be exactly 6 digits.'
                 }
               }}
               submit={async (api, v) => {
                 if (mode === 'sign-in') {
                   try {
+                    if (localStorage.getItem(LOCAL_SIGN_OUT)) {
+                      try { await api.signOut() } catch (error) { if (!isUnauthenticatedError(error)) throw error }
+                    }
                     const session = await api.signIn({
                       email: v.email,
                       password: v.password,
-                      ...(v.otp ? { otp: v.otp } : {}),
+                      ...(admin ? { otp: v.otp } : {}),
                     })
                     await auth.setAuthenticated(session)
                     router.replace(home(session))
                   } catch (error) {
-                    if (isUnauthenticatedError(error) && !v.otp) {
-                      throw new ApiHttpError(
-                        'UNAUTHENTICATED',
-                        401,
-                        'Check your email and password. Platform administrators must also enter a current 6-digit authenticator code.',
-                      )
+                    if (isUnauthenticatedError(error)) {
+                      throw new ApiError('validation', admin ? 'Check your credentials and current authenticator code.' : 'Check your email and password.')
                     }
                     throw error
                   }
@@ -295,16 +295,16 @@ export function Account({ mode, token }: { mode: string; token: string }) {
             />
           </>
         )}
-        <div className="account-links">
+        {!admin && <div className="account-links">
           {mode === 'sign-in' ? (
             <>
               <Link href="/forgot-password">Forgot password?</Link>
               <Link href="/register">Register an organisation</Link>
             </>
           ) : (
-            <Link href="/sign-in">Back to sign in</Link>
+            <Link href="/sign-in">← Back to sign in</Link>
           )}
-        </div>
+        </div>}
       </main>
     </div>
   )

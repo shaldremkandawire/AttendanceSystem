@@ -44,13 +44,13 @@ export type OnboardingStep =
 
 export interface OrganisationSettings {
   pinLength: number
-  allowPinEntry: boolean
+  allowPinEntry: boolean | null
   /** Readings less precise than this are rejected and the employee is asked to retry. */
-  minGpsAccuracyMeters: number
-  notifyLateArrivals: boolean
-  notifyMissedCheckouts: boolean
-  notifyCorrectionRequests: boolean
-  dailySummaryEmail: boolean
+  minGpsAccuracyMeters: number | null
+  notifyLateArrivals: boolean | null
+  notifyMissedCheckouts: boolean | null
+  notifyCorrectionRequests: boolean | null
+  dailySummaryEmail: boolean | null
 }
 
 export interface AuditLogEntry {
@@ -63,12 +63,13 @@ export interface AuditLogEntry {
 }
 
 export interface Organisation {
+  attendanceSecurity?: import('@/lib/attendance/security').SecurityPolicy
   id: ID
   slug: string
   name: string
   industry?: string
   timezone: string
-  country: string
+  country?: string | null
   contactEmail: string
   contactPhone?: string
   createdAt: ISODateTime
@@ -96,6 +97,11 @@ export interface WorkplaceSummary {
 }
 
 export interface Workplace extends WorkplaceSummary {
+  locationSource?: LocationSource | null
+  locationAccuracyMetres?: number | null
+  locationCapturedAt?: string | null
+  locationConfirmedAt?: string | null
+  locationConfirmedBy?: ID | null
   organisationId: ID
   status: 'active' | 'inactive'
   createdAt: ISODateTime
@@ -236,6 +242,7 @@ export interface DevicePosition {
 }
 
 export interface AttendanceSubmission {
+  assertion?: import('@/docs/contracts/v1/api-types').components['schemas']['AssertionInput']
   action: AttendanceAction
   method: AttendanceMethod
   /** QR token or workplace PIN. */
@@ -251,7 +258,11 @@ export interface AttendanceSubmission {
 }
 
 export type AttendanceFailureCode =
+  | 'attendance_verification_failed'
+  | 'credential_revoked'
+  | 'credential_pending'
   | AttemptFailure
+  | 'invalid_workplace_configuration'
   | 'duplicate_check_in'
   | 'no_open_check_in'
   | 'already_complete'
@@ -273,6 +284,7 @@ export type AttendanceResult =
       attemptId?: ID
       verificationStatus?: 'REJECTED' | 'REVIEW_REQUIRED'
       code: AttendanceFailureCode
+      detail?: import('@/docs/contracts/v1/api-types').components['schemas']['AttendanceRejectionErrorResponse']['detail']
       canRetry?: boolean
       canRequestCorrection?: boolean
       distanceMeters?: number
@@ -283,6 +295,7 @@ export type AttendanceResult =
 /* ── Corrections ──────────────────────────────────────────────────────── */
 
 export type CorrectionType =
+  | 'credential_exception'
   | 'missed_check_in'
   | 'missed_check_out'
   | 'connection_failed'
@@ -402,6 +415,7 @@ export interface MyWorkContext {
   organisation: Pick<Organisation, 'id' | 'slug' | 'name' | 'timezone'> & {
     pinLength: number
     allowPinEntry: boolean
+    attendanceSecurity?: import('@/lib/attendance/security').SecurityPolicy
   }
   employee: Employee
   workplace: WorkplaceSummary | null
@@ -469,7 +483,13 @@ export interface EmployeeInput {
   role: EmployeeRole
 }
 
+export type LocationSource = 'MANUAL_MAP' | 'DEVICE_GEOLOCATION'
+export type LocationEvidence =
+  | { locationSource: 'MANUAL_MAP' }
+  | { locationSource: 'DEVICE_GEOLOCATION'; locationAccuracyMetres: number; locationCapturedAt: string }
+
 export interface WorkplaceInput {
+  confirmation?: LocationEvidence
   name: string
   address: string
   latitude: number
@@ -506,7 +526,7 @@ export interface DashboardSummary {
   working: number
   incomplete: number
   checkedOut: number
-  grossDurationSeconds: number
+  grossDurationSeconds: number | null
   attendancePercent: number | null
   punctualityPercent: number | null
 }

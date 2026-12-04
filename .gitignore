@@ -29,3 +29,52 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# general debug and local logs
+*.log
+debug.log
+logs/
+
+# private keys and certificates
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.der
+
+# temporary build and verification files
+tmp/
+temp/
+.tmp/
+.cache/
+*.tar
+*.tar.gz
+*.dump
+*.bak
+*.orig
+*.rej
+
+# sensitive test artifacts and phase 36 verification screenshots
+/test-results/
+/playwright-report/
+/docs/phase36/*.png
+/docs/phase36/*.jpg
+/docs/phase36/*.jpeg
+/docs/phase36/*.webp
+/docs/phase36/screenshots/
+
+# Release engineering exclusions
+*.log
+*.pem
+*.key
+*.pfx
+*.p12
+*.dump
+*.backup
+*.sql.gz
+*.env
+.npmrc
+/backend-src/
+/docs/phase36/*.png

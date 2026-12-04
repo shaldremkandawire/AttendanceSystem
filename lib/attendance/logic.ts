@@ -54,7 +54,7 @@ export function isScheduledOn(schedule: Schedule, date: ISODate): boolean {
 export interface DayRow {
   key: string
   date: ISODate
-  employee: Employee
+  employee: Pick<Employee, 'id' | 'fullName' | 'employeeCode'>
   workplace: Workplace | null
   record: AttendanceRecord | null
   scheduledStart: TimeOfDay
@@ -221,7 +221,7 @@ export interface AttendanceSummary {
   checkedOut: number
   missingCheckout: number
   pendingReview: number
-  workedMinutes: number
+  workedMinutes: number | null
 }
 
 export function summarise(rows: DayRow[]): AttendanceSummary {
@@ -237,7 +237,7 @@ export function summarise(rows: DayRow[]): AttendanceSummary {
     checkedOut: 0,
     missingCheckout: 0,
     pendingReview: 0,
-    workedMinutes: 0,
+    workedMinutes: null,
   }
   for (const row of rows) {
     if (row.status === 'on_time') summary.onTime += 1
@@ -251,7 +251,9 @@ export function summarise(rows: DayRow[]): AttendanceSummary {
     else if (row.presence === 'missing_checkout') summary.missingCheckout += 1
 
     if (row.verification === 'pending_review') summary.pendingReview += 1
-    if (row.presence === 'checked_out') summary.workedMinutes += row.workedMinutes ?? 0
+    if (row.presence === 'checked_out' && row.workedMinutes !== null) {
+      summary.workedMinutes = (summary.workedMinutes ?? 0) + row.workedMinutes
+    }
   }
   summary.checkedIn = summary.onTime + summary.late
   return summary

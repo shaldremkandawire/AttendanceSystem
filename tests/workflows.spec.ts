@@ -1,9 +1,11 @@
 import { test, expect, type Page } from '@playwright/test'
 import { workspaceNav, platformNav } from '../lib/navigation'
-import { resolveDay } from '../lib/attendance/logic'
+import { resolveDay, summarise } from '../lib/attendance/logic'
 import { checkProximity } from '../lib/geo'
 import { createStore, SAMPLE_EMPLOYEE_ID } from '../lib/dev-fixtures/seed'
 import { toCsv } from '../lib/csv'
+import { attendanceFailureMessage } from '../lib/attendance/feedback'
+import { formatDuration } from '../lib/time'
 
 async function role(page: Page, name: string) {
   await page.goto('/preview')
@@ -46,6 +48,68 @@ test('grace period, overnight absence, GPS quality and export escaping', () => {
   expect(toCsv(['Name'], [['=1+1']])).toBe("Name\r\n'=1+1")
 })
 
+test('summary durations distinguish missing data from a genuine zero-minute checkout', () => {
+  const row = (workedMinutes: number | null) => ({
+    key: 'employee:shift',
+    date: '2026-12-03',
+    employee: { id: 'employee', fullName: 'Test Employee', employeeCode: 'EMP-1' },
+    workplace: null,
+    record: null,
+    scheduledStart: '08:00',
+    scheduledEnd: '17:00',
+    status: 'on_time' as const,
+    presence: 'checked_out' as const,
+    lateByMinutes: null,
+    workedMinutes,
+    verification: null,
+  })
+  expect(summarise([row(null)]).workedMinutes).toBeNull()
+  expect(summarise([row(0)]).workedMinutes).toBe(0)
+  expect(formatDuration(summarise([row(null)]).workedMinutes)).toBe('—')
+  expect(formatDuration(summarise([row(0)]).workedMinutes)).toBe('0h 00m')
+})
+
+test('date cells stay on one line and tables scroll at phone width', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await role(page, 'Organisation owner')
+  await page.goto(`${base}/attendance/records`)
+  const date = page.locator('.table-scroll td time').first()
+  await expect(date).toBeVisible()
+  const metrics = await date.evaluate((element) => ({
+    date: element.getAttribute('datetime'),
+    height: element.getBoundingClientRect().height,
+    lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
+    whiteSpace: getComputedStyle(element).whiteSpace,
+    text: element.textContent,
+  }))
+  expect(metrics.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  expect(metrics.whiteSpace).toBe('nowrap')
+  expect(metrics.height).toBeLessThan(metrics.lineHeight * 1.5)
+  expect(metrics.text).toContain('\u00a0')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('attendance rejection details map to actionable guidance', () => {
+  expect(attendanceFailureMessage('low_accuracy', 'uncertainty_over_limit')).toBe(
+    'Location accuracy is insufficient. Move to an open area and try again.',
+  )
+  expect(attendanceFailureMessage('low_accuracy')).toBe(
+    'Location accuracy is insufficient. Move to an open area and try again.',
+  )
+  expect(attendanceFailureMessage('low_accuracy', 'boundary_overlap')).toBe(
+    'Your location uncertainty overlaps the workplace boundary. Move farther inside and try again.',
+  )
+  expect(attendanceFailureMessage('outside_boundary')).toBe(
+    'You appear to be outside the permitted workplace boundary.',
+  )
+  expect(attendanceFailureMessage('stale_location')).toBe(
+    'Acquire a fresh location or check your device clock.',
+  )
+  expect(attendanceFailureMessage('invalid_workplace_configuration')).toBe(
+    'Contact your workplace administrator to review workplace settings and attendance credentials.',
+  )
+})
+
 test('public and account entry points at all target widths', async ({ page }) => {
   await page.goto('/')
   for (const width of [360, 390, 768, 1024, 1440]) {
@@ -68,7 +132,7 @@ test('public and account entry points at all target widths', async ({ page }) =>
   }
 })
 
-test('owner navigation, filters, tenant switch and resumable setup', async ({ page }) => {
+test('owner navigation, filters, tenant switch and resumable setup', async ({ page, context }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await role(page, 'Organisation owner')
@@ -83,8 +147,15 @@ test('owner navigation, filters, tenant switch and resumable setup', async ({ pa
   await page.getByRole('link', { name: 'Resume setup' }).click()
   await page.getByLabel('Workplace name').fill('Shop entrance')
   await page.getByLabel('Street address').fill('Main Street')
-  await page.getByLabel('Latitude', { exact: true }).fill('-13.98')
-  await page.getByLabel('Longitude', { exact: true }).fill('33.77')
+  const locate = page.getByRole('button', { name: 'Detect precise location' })
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: -13.98, longitude: 33.77, accuracy: 800 })
+  await locate.click()
+  await expect(page.getByText('Current uncertainty: ±800 m')).toBeVisible()
+  await expect(page.getByText('No confirmed workplace pin yet.')).toBeVisible()
+  await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 8 })
+  await expect(page.getByText(/Reported uncertainty: ±8 m · Excellent/)).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm workplace location' }).click()
   await page.getByRole('button', { name: 'Create workplace and codes' }).click()
   await page.getByRole('button', { name: 'Continue setup' }).click()
   await page.reload()
@@ -218,15 +289,15 @@ test('employee PIN checks distance before recording both shift events', async ({
   context,
 }) => {
   await context.grantPermissions(['geolocation'])
-  await context.setGeolocation({ latitude: 0, longitude: 0, accuracy: 10 })
   await page.setViewportSize({ width: 360, height: 800 })
   await role(page, 'Employee')
   await page.getByRole('link', { name: 'Clock in', exact: true }).click()
   await page.getByRole('button', { name: 'Enter PIN' }).click()
   await page.getByLabel('Workplace PIN').fill('48213')
+  await context.setGeolocation({ latitude: 0, longitude: 0, accuracy: 10 })
   await page.getByRole('button', { name: 'Check in with PIN' }).click()
   await expect(page.getByRole('main').getByRole('alert')).toContainText(
-    'outside the workplace boundary',
+    'outside the permitted workplace boundary',
   )
   await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 10 })
   await page.getByRole('button', { name: 'Check in with PIN' }).click()
@@ -235,6 +306,7 @@ test('employee PIN checks distance before recording both shift events', async ({
   await page.getByRole('link', { name: 'Clock out', exact: true }).click()
   await page.getByRole('button', { name: 'Enter PIN' }).click()
   await page.getByLabel('Workplace PIN').fill('48213')
+  await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 10 })
   await page.getByRole('button', { name: 'Check out with PIN' }).click()
   await expect(page.getByRole('heading', { name: 'Check-out recorded' })).toBeVisible()
   for (const name of ['History', 'Schedule', 'Profile']) {
@@ -331,9 +403,9 @@ test('printed workplace QR decodes through the camera interface', async ({ page,
     { image: image! },
   )
   await context.grantPermissions(['geolocation'])
-  await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 5 })
   await role(page, 'Employee')
   await page.getByRole('link', { name: 'Clock in', exact: true }).click()
+  await context.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 5 })
   await page.getByRole('button', { name: 'Open camera' }).click()
   await expect(page.getByRole('heading', { name: 'Check-in recorded' })).toBeVisible()
 })

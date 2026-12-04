@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState, type InputHTMLAttributes, type ReactNode } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, type UseFormReturn } from 'react-hook-form'
 import { z } from 'zod'
 import {
   tableFeatures,
@@ -10,11 +10,12 @@ import {
   rowSortingFeature,
   sortFn_alphanumeric,
 } from '@tanstack/react-table'
-import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Check, CircleAlert, CircleDashed, FileSearch } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { ApiError, describeError, isUnauthenticatedError } from '@/lib/api/errors'
+import { ApiError, describeError, isTransientNetworkError } from '@/lib/api/errors'
+import { formatDate } from '@/lib/time'
+import { Loading, Recovery } from './recovery'
 import { useApiAction } from '@/lib/api/hooks'
 import type { NthawiApi } from '@/lib/api/contract'
 import { downloadCsv } from '@/lib/csv'
@@ -99,31 +100,19 @@ export function Empty({ children }: { children: ReactNode }) {
   )
 }
 type Query = { data: unknown; error?: unknown; mutate: () => Promise<unknown> }
-export function Wait({ queries }: { queries: Query[] }) {
+export function Wait({ queries, message = 'Retrieving records…', inline = false }: { queries: Query[]; message?: string; inline?: boolean }) {
   const failed = queries.find((q) => q.error)
   if (failed) {
-    const { title, description } = describeError(failed.error)
-    return (
-      <div className="notice" role="alert">
-        <strong>{title}</strong>
-        <p>{description}</p>
-        {isUnauthenticatedError(failed.error) ? (
-          <Link href="/sign-in">Sign in</Link>
-        ) : (
-          <button className="btn outline" onClick={() => void failed.mutate()}>
-            Try again
-          </button>
-        )}
-      </div>
-    )
+    if (inline) {
+      const { title, description } = describeError(failed.error)
+      return <div className="notice" role="status"><strong>{title}</strong><p>{description}</p>
+        <button className="btn outline" onClick={() => void failed.mutate()}>Try again</button></div>
+    }
+    return <Recovery error={failed.error} retry={() => void failed.mutate()} />
   }
-  return (
-    <div role="status" className="loading">
-      Loading records…
-    </div>
-  )
+  return <Loading message={message} />
 }
-export const waiting = (...queries: Query[]) => queries.some((q) => q.data === undefined || q.error)
+export const waiting = (...queries: Query[]) => queries.some((q) => q.data === undefined || (q.error && !isTransientNetworkError(q.error)))
 export function Filter({
   label,
   value,
@@ -215,6 +204,7 @@ export type FieldSpec = {
   group?: string
 }
 export type Values = Record<string, string>
+export type FormControls = UseFormReturn<Record<string, string | boolean>>
 type Submit = (api: NthawiApi, values: Values) => Promise<unknown>
 export function Form({
   fields,
@@ -224,6 +214,7 @@ export function Form({
   button = 'Save changes',
   success,
   validate,
+  groupIntro,
 }: {
   fields: FieldSpec[]
   submit: Submit
@@ -232,10 +223,12 @@ export function Form({
   button?: string
   success?: string
   validate?: (values: Values) => string | undefined
+  groupIntro?: (group: string, form: FormControls) => ReactNode
 }) {
   const { run, pending } = useApiAction()
   const [error, setError] = useState('')
-  const { register, handleSubmit } = useForm<Record<string, string | boolean>>()
+  const form = useForm<Record<string, string | boolean>>()
+  const { register, handleSubmit } = form
   const groups = new Map<string, FieldSpec[]>()
   for (const field of fields) {
     const group = field.group || ''
@@ -336,6 +329,7 @@ export function Form({
         name ? (
           <fieldset className="form-group" key={name}>
             <legend>{name}</legend>
+            {groupIntro?.(name, form)}
             <div className="group-fields">{group.map(fieldControl)}</div>
           </fieldset>
         ) : (
@@ -350,6 +344,7 @@ export function Form({
       <button disabled={pending} className="btn primary">
         {pending ? 'Please wait…' : button}
       </button>
+      {pending && <Loading message="Processing your request…" />}
     </form>
   )
 }
@@ -467,7 +462,9 @@ export function Grid({
             {sorted.slice(current * pageSize, (current + 1) * pageSize).map((r, i) => (
               <tr key={i}>
                 {r.map((c, j) => (
-                  <td key={j}>{typeof c === 'object' ? c.view : c}</td>
+                  <td key={j}>{typeof c === 'object' ? c.view :
+                    typeof c === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c)
+                      ? <time dateTime={c}>{formatDate(c, 'numeric')}</time> : c}</td>
                 ))}
               </tr>
             ))}

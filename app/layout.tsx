@@ -67,9 +67,11 @@ export default function RootLayout({
         <a href="#content" className="skip-link">
           Skip to content
         </a>
-        <Connectivity />
         <TooltipProvider>
-          <SessionProvider>{children}</SessionProvider>
+          <SessionProvider>
+            <Connectivity />
+            {children}
+          </SessionProvider>
         </TooltipProvider>
         <Toaster theme="light" position="top-center" />
         {process.env.NODE_ENV === 'production' && <Analytics />}

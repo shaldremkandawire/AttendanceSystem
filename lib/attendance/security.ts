@@ -1,0 +1,77 @@
+import type { components } from '@/docs/contracts/v1/api-types'
+import { getApiClient } from '@/lib/api/client'
+import { ApiError } from '@/lib/api/errors'
+
+export type SecurityPolicy = components['schemas']['SecurityPolicy']['attendanceSecurity']
+export type CredentialDecision = components['schemas']['CredentialDecision']['decision']
+type Descriptor = { type: string; id: string }
+
+function bytes(value: string) {
+  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0))
+}
+
+function encode(value: ArrayBuffer) {
+  return btoa(Array.from(new Uint8Array(value), byte => String.fromCharCode(byte)).join(''))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function descriptor({ id }: Descriptor): PublicKeyCredentialDescriptor {
+  return { type: 'public-key', id: bytes(id) }
+}
+
+export function supportsVerification() {
+  return typeof window !== 'undefined' && window.isSecureContext &&
+    typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials
+}
+
+export function credentialError() {
+  return new ApiError('validation', 'Personal verification did not finish. Use your registered credential and try again, or request an attendance exception.')
+}
+
+export const personalSecurity = {
+  mine: (org: string) => getApiClient().request('/organisations/{org}/attendance/security/me', 'get', { pathParams: { org } }),
+  directory: (org: string) => getApiClient().request('/organisations/{org}/attendance/security/credentials', 'get', { pathParams: { org } }),
+  indicators: (org: string) => getApiClient().request('/organisations/{org}/attendance/security/indicators', 'get', { pathParams: { org } }),
+  policy: (org: string, attendanceSecurity: SecurityPolicy) => getApiClient().request('/organisations/{org}/attendance/security/policy', 'put', {
+    pathParams: { org }, body: { attendanceSecurity },
+  }),
+  review: (org: string, id: string, decision: CredentialDecision) => getApiClient().request('/organisations/{org}/attendance/security/credentials/{id}/review', 'post', {
+    pathParams: { org, id }, body: { decision },
+  }),
+}
+
+export async function registerCredential(org: string, signal: AbortSignal) {
+  const api = getApiClient()
+  const options = await api.request('/organisations/{org}/attendance/security/registration/options', 'post', { pathParams: { org }, signal })
+  const user = options.user
+  const rp = options.rp
+  if (!user?.id || !user.name || !user.displayName || !rp?.name || !rp.id) throw credentialError()
+  const credential = await navigator.credentials.create({ signal, publicKey: {
+    ...options, rp, challenge: bytes(options.challenge), user: { name: user.name, displayName: user.displayName, id: bytes(user.id) },
+    pubKeyCredParams: options.pubKeyCredParams.map(({ alg }) => ({ type: 'public-key', alg })),
+    excludeCredentials: options.excludeCredentials.map(descriptor),
+  } }).catch(() => { throw credentialError() })
+  if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAttestationResponse)) throw credentialError()
+  return api.request('/organisations/{org}/attendance/security/registration', 'post', {
+    pathParams: { org }, signal, body: {
+      id: encode(credential.rawId), clientDataJSON: encode(credential.response.clientDataJSON),
+      attestationObject: encode(credential.response.attestationObject),
+    },
+  })
+}
+
+export async function verifyCredential(org: string, input: components['schemas']['AssertionRequest'], signal: AbortSignal) {
+  const options = await getApiClient().request('/organisations/{org}/attendance/security/assertion/options', 'post', {
+    pathParams: { org }, body: input, signal,
+  })
+  const credential = await navigator.credentials.get({ signal, publicKey: {
+    ...options, challenge: bytes(options.challenge), allowCredentials: options.allowCredentials.map(descriptor),
+  } }).catch(() => { throw credentialError() })
+  if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAssertionResponse)) throw credentialError()
+  const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response
+  return {
+    id: encode(credential.rawId), clientDataJSON: encode(clientDataJSON),
+    authenticatorData: encode(authenticatorData), signature: encode(signature),
+    ...(userHandle ? { userHandle: encode(userHandle) } : {}),
+  }
+}

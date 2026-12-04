@@ -18,7 +18,7 @@ import {
 import { DATA_SOURCE } from '@/lib/api/client'
 import { formatMoney, formatPlanPrice, formatPlanRange } from '@/lib/config/plans'
 import type { Organisation, Payment, PaymentMethod, PlanId } from '@/lib/domain/types'
-import { formatDateTime } from '@/lib/time'
+import { formatDate, formatDateTime, localDate } from '@/lib/time'
 import { useShell } from './shell'
 import {
   Action,
@@ -39,19 +39,22 @@ import { EmployeeForm, ScheduleForm, WorkplaceForm } from './workforce-forms'
 import { Poster } from './workplace-location'
 import { Contact } from './marketing'
 import { AccountSecurityPanel } from './account'
+import { EmployerSecurity } from './attendance-security'
 
 export function Payments({
   payments,
   platform = false,
+  timezone = 'UTC',
 }: {
   payments: Payment[]
   platform?: boolean
+  timezone?: string
 }) {
   return (
     <Grid
       headers={[
         'Organisation',
-        'Submitted',
+        platform ? 'Submitted (UTC)' : 'Submitted',
         'Plan',
         'Amount',
         'Method',
@@ -61,7 +64,7 @@ export function Payments({
       ]}
       rows={payments.map((p) => [
         p.organisationName,
-        p.submittedAt.slice(0, 10),
+        localDate(p.submittedAt, timezone),
         human(p.planId),
         formatMoney(p.amount),
         human(p.method),
@@ -98,9 +101,11 @@ export function Payments({
 export function SubscriptionView() {
   const { slug } = useShell(),
     sub = useSubscription(slug),
+    org = useOrganisation(slug),
     plans = usePlans(),
     payments = usePayments(slug)
-  if (waiting(sub, plans, payments)) return <Wait queries={[sub, plans, payments]} />
+  if (waiting(sub, org, plans, payments)) return <Wait queries={[sub, org, plans, payments]} />
+  const timezone = org.data!.timezone
   const s = sub.data!,
     current = plans.data!.find((p) => p.id === s.planId)
   return (
@@ -118,8 +123,8 @@ export function SubscriptionView() {
       />
       <Panel title="Billing dates">
         <p>
-          Trial ends: {s.trialEndsAt?.slice(0, 10) || '—'} · Renewal:{' '}
-          {s.currentPeriodEnd?.slice(0, 10) || '—'}
+           Trial ends: {s.trialEndsAt ? formatDate(localDate(s.trialEndsAt, timezone), 'numeric') : '—'} · Renewal:{' '}
+           {s.currentPeriodEnd ? formatDate(localDate(s.currentPeriodEnd, timezone), 'numeric') : '—'}
         </p>
       </Panel>
       <Panel title="Available plans">
@@ -187,7 +192,7 @@ export function SubscriptionView() {
         </Modal>
       </Panel>
       <Panel title="Payment history">
-        <Payments payments={payments.data!} />
+        <Payments payments={payments.data!} timezone={timezone} />
       </Panel>
     </>
   )
@@ -195,8 +200,9 @@ export function SubscriptionView() {
 export function Notifications() {
   const { slug, base } = useShell(),
     q = useNotifications(slug),
+    org = useOrganisation(slug),
     [filter, setFilter] = useState('')
-  if (waiting(q)) return <Wait queries={[q]} />
+  if (waiting(q, org)) return <Wait queries={[q, org]} />
   const unreadCount = q.data!.filter((n) => !n.readAt).length
   const items = q.data!.filter((n) => !filter || !n.readAt)
   return (
@@ -226,7 +232,7 @@ export function Notifications() {
           <article className="list-item" key={n.id}>
             <h3>{n.title}</h3>
             <small>
-              {n.createdAt.slice(0, 10)} · {n.readAt ? 'Read' : 'Unread'}
+              {formatDateTime(n.createdAt, org.data!.timezone)} · {n.readAt ? 'Read' : 'Unread'}
             </small>
             <p>{n.body}</p>
             <div className="row">
@@ -338,7 +344,7 @@ export function SettingsView() {
                 label: 'Maximum GPS uncertainty (metres)',
                 min: 1,
                 max: 500,
-                value: settings.minGpsAccuracyMeters,
+                value: settings.minGpsAccuracyMeters ?? undefined,
               },
               ...keys.map((k, i) => ({
                 group: k === 'allowPinEntry' ? 'Attendance verification' : 'Notification delivery',
@@ -363,21 +369,21 @@ export function SettingsView() {
           <>
             <dl className="facts">
               <dt>Country</dt>
-              <dd>{org.country}</dd>
+              <dd>{org.country || '—'}</dd>
               <dt>Workplace PIN length</dt>
               <dd>{settings.pinLength} digits</dd>
               <dt>PIN entry fallback</dt>
-              <dd>{settings.allowPinEntry ? 'Allowed' : 'Disabled'}</dd>
+              <dd>{settings.allowPinEntry === null ? '—' : settings.allowPinEntry ? 'Allowed' : 'Disabled'}</dd>
               <dt>Default maximum GPS uncertainty</dt>
-              <dd>{settings.minGpsAccuracyMeters} m</dd>
+              <dd>{settings.minGpsAccuracyMeters === null ? '—' : `${settings.minGpsAccuracyMeters} m`}</dd>
               <dt>Late arrival notifications</dt>
-              <dd>{settings.notifyLateArrivals ? 'Enabled' : 'Disabled'}</dd>
+              <dd>{settings.notifyLateArrivals === null ? '—' : settings.notifyLateArrivals ? 'Enabled' : 'Disabled'}</dd>
               <dt>Missed check-out notifications</dt>
-              <dd>{settings.notifyMissedCheckouts ? 'Enabled' : 'Disabled'}</dd>
+              <dd>{settings.notifyMissedCheckouts === null ? '—' : settings.notifyMissedCheckouts ? 'Enabled' : 'Disabled'}</dd>
               <dt>Correction request notifications</dt>
-              <dd>{settings.notifyCorrectionRequests ? 'Enabled' : 'Disabled'}</dd>
+              <dd>{settings.notifyCorrectionRequests === null ? '—' : settings.notifyCorrectionRequests ? 'Enabled' : 'Disabled'}</dd>
               <dt>Daily summary email</dt>
-              <dd>{settings.dailySummaryEmail ? 'Enabled' : 'Disabled'}</dd>
+              <dd>{settings.dailySummaryEmail === null ? '—' : settings.dailySummaryEmail ? 'Enabled' : 'Disabled'}</dd>
             </dl>
             <p className="caption">
               Organisation-level attendance and notification defaults are managed by the API in this
@@ -386,6 +392,7 @@ export function SettingsView() {
           </>
         )}
       </Panel>
+      {owner && DATA_SOURCE === 'api' && <EmployerSecurity policy={org.attendanceSecurity} timezone={org.timezone} />}
       <Panel title="Team roles">
         <Link className="text-link" href={`${base}/employees`}>
           Manage employee and supervisor roles →
@@ -439,11 +446,11 @@ export function Onboarding() {
     workplacesQuery = useWorkplaces(slug),
     schedulesQuery = useSchedules(slug),
     employeesQuery = useEmployees(slug)
+  const [reviewIndex, setReviewIndex] = useState<number | null>(null)
   if (waiting(orgQuery, workplacesQuery, schedulesQuery, employeesQuery)) {
     return <Wait queries={[orgQuery, workplacesQuery, schedulesQuery, employeesQuery]} />
   }
   const org = orgQuery.data!,
-    step = org.onboardingStep,
     workplaces = workplacesQuery.data!,
     schedules = schedulesQuery.data!,
     employees = employeesQuery.data!
@@ -456,7 +463,8 @@ export function Onboarding() {
     'Workplace poster',
     'Setup complete',
   ]
-  const index = steps.indexOf(step),
+  const savedIndex = steps.indexOf(org.onboardingStep)
+  const index = Math.min(reviewIndex ?? savedIndex, savedIndex), step = steps[index],
     next = steps[index + 1]
   const canComplete = workplaces.length > 0 && schedules.length > 0 && employees.length > 0
   const ready =
@@ -513,7 +521,9 @@ export function Onboarding() {
         {step === 'qr' && workplaces[0] && <Poster workplace={workplaces[0]} />}
         {step === 'done' && <p>Your workforce workspace is ready.</p>}
         <div className="row">
-          {next && ready && (
+          {index > 0 && <button className="btn outline" onClick={() => setReviewIndex(index - 1)}>← Previous step</button>}
+          {index < savedIndex && <button className="btn primary" onClick={() => setReviewIndex(index + 1 === savedIndex ? null : index + 1)}>Next step →</button>}
+          {index === savedIndex && next && ready && (
             <Action
               label={step === 'qr' ? 'Complete setup' : 'Continue setup'}
               refresh={['organisation', 'onboarding']}

@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { MapPin, ScanLine } from 'lucide-react'
 import { DATA_SOURCE } from '@/lib/api/client'
 import { useMyAttendance, useMyCorrections, useMyWorkContext, useNow } from '@/lib/api/hooks'
@@ -32,8 +33,8 @@ import {
   Form,
 } from './work-ui'
 import { SignOut, useShell } from './shell'
-import { AccountSecurityPanel } from './account'
 import { Range } from './attendance-data'
+import { EmployeeSecurity } from './attendance-security'
 
 function serverPresence(record: AttendanceRecord | null): Presence {
   if (!record?.checkIn) return 'none'
@@ -59,11 +60,18 @@ function isRealCalendarDate(value: string): boolean {
 }
 
 export function EmployeeApp({ page }: { page: string }) {
+  if (page === 'profile') return <SignOut />
+  return <EmployeeRecords page={page} />
+}
+
+function EmployeeRecords({ page }: { page: string }) {
+  const searchParams = useSearchParams()
+  const requestingCredentialException = searchParams.get('action') === 'credential-exception'
   const { session, slug } = useShell(),
     work = useMyWorkContext(slug),
     now = useNow(),
-    tz = work.data?.organisation.timezone || 'Africa/Blantyre'
-  const today = now ? localDate(now, tz) : '',
+    tz = work.data?.organisation.timezone
+  const today = now && tz ? localDate(now, tz) : '',
     yesterday = today ? addDays(today, -1) : ''
   const [selected, setRange] = useState<{ from: string; to: string } | null>(null)
   const range = selected || {
@@ -71,8 +79,9 @@ export function EmployeeApp({ page }: { page: string }) {
     to: today,
   }
   const records = useMyAttendance(slug, today ? range : null),
-    cor = useMyCorrections(slug)
-  if (waiting(work, records, cor) || !now) return <Wait queries={[work, records, cor]} />
+    cor = useMyCorrections(page === 'history' ? slug : null)
+  const queries = page === 'history' ? [work, records, cor] : [work, records]
+  if (waiting(...queries) || !now || !tz) return <Wait queries={queries} message="Retrieving your attendance records…" />
   const ctx = work.data!,
     { employee: e, workplace, schedule: s } = ctx
   const prior = records.data!.find(
@@ -90,7 +99,7 @@ export function EmployeeApp({ page }: { page: string }) {
       ? {
           scheduledStart: record.scheduledStart,
           scheduledEnd: record.scheduledEnd,
-          status: record.serverAttendanceStatus ?? 'not_due',
+           status: record.serverAttendanceStatus,
           presence: serverPresence(record),
           workedMinutes:
             record.grossDurationSeconds !== null && record.grossDurationSeconds !== undefined
@@ -102,7 +111,7 @@ export function EmployeeApp({ page }: { page: string }) {
         ? {
             scheduledStart: s.startTime,
             scheduledEnd: s.endTime,
-            status: 'not_due' as const,
+             status: null,
             presence: 'none' as const,
             workedMinutes: null,
             verification: null,
@@ -123,21 +132,9 @@ export function EmployeeApp({ page }: { page: string }) {
 
   if (page === 'clock')
     return (
-      <Clock work={ctx} complete={complete} action={action} shiftDate={record?.date || today} />
-    )
-  if (page === 'profile')
-    return (
       <>
-        <Heading title="My profile" note={`${ctx.organisation.name} · ${e.employeeCode}`} />
-        <Panel title={e.fullName}>
-          <p>
-            {e.position} · {workplace?.name || 'No assigned workplace'}
-          </p>
-          <p>{e.email}</p>
-          <Status value={e.status} />
-        </Panel>
-        <AccountSecurityPanel />
-        <SignOut />
+        <Clock key={`${ctx.organisation.id}:${e.id}:${workplace?.id}`} work={ctx} complete={complete} action={action} shiftDate={record?.date || today} />
+        {liveMode && <EmployeeSecurity policy={ctx.organisation.attendanceSecurity ?? 'optional'} />}
       </>
     )
   if (page === 'schedule')
@@ -231,7 +228,10 @@ export function EmployeeApp({ page }: { page: string }) {
           />
         </Panel>
         <Panel title="My correction requests">
-          <TaskModal action="correct-shift" label="Request correction">
+          <TaskModal
+            action={requestingCredentialException ? 'credential-exception' : 'correct-shift'}
+            label={requestingCredentialException ? 'Request attendance exception' : 'Request correction'}
+          >
             {(done) => (
               <Form
                 fields={[
@@ -247,25 +247,28 @@ export function EmployeeApp({ page }: { page: string }) {
                     name: 'type',
                     group: 'Shift to correct',
                     label: 'Correction type',
-                    options: [
-                      'missed_check_in',
-                      'missed_check_out',
-                      'connection_failed',
-                      'location_unverified',
-                      'incorrect_record',
-                    ].map((v) => [v, human(v)]),
+                    value: requestingCredentialException ? 'credential_exception' : undefined,
+                    options: (requestingCredentialException
+                      ? ['credential_exception']
+                      : [
+                          'missed_check_in',
+                          'missed_check_out',
+                          'connection_failed',
+                          'location_unverified',
+                          'incorrect_record',
+                        ]).map((v) => [v, human(v)]),
                   },
                   {
                     name: 'proposedCheckIn',
                     group: 'Proposed times',
-                    label: 'Proposed check-in',
+                    label: requestingCredentialException ? 'Attempted check-in time, if applicable' : 'Proposed check-in',
                     type: 'time',
                     optional: true,
                   },
                   {
                     name: 'proposedCheckOut',
                     group: 'Proposed times',
-                    label: 'Proposed check-out',
+                    label: requestingCredentialException ? 'Attempted check-out time, if applicable' : 'Proposed check-out',
                     type: 'time',
                     optional: true,
                   },
@@ -290,7 +293,9 @@ export function EmployeeApp({ page }: { page: string }) {
                     return 'Enter a valid shift calendar date.'
                   }
                   if (!v.proposedCheckIn && !v.proposedCheckOut) {
-                    return 'Enter at least one proposed time.'
+                    return requestingCredentialException
+                      ? 'Enter the actual check-in or check-out time you are asking the employer to review.'
+                      : 'Enter at least one proposed time.'
                   }
                   if (v.reason.length < 5 || v.reason.length > 2000) {
                     return 'Reason must be between 5 and 2000 characters.'
@@ -310,7 +315,7 @@ export function EmployeeApp({ page }: { page: string }) {
                   })
                 }
                 done={done}
-                refresh={['my-corrections', 'corrections', 'notifications']}
+                refresh={['my-work', 'my-attendance', 'my-corrections', 'corrections', 'notifications']}
                 button="Submit for review"
               />
             )}
@@ -351,7 +356,8 @@ export function EmployeeApp({ page }: { page: string }) {
       </section>
       <Metrics
         items={[
-          ['Check-in', formatTime(record?.checkIn?.at, tz)],
+           ['Check-in', formatTime(record?.checkIn?.at, tz)],
+           ['Check-out', formatTime(record?.checkOut?.at, tz)],
           [
             liveMode ? 'Gross elapsed hours' : 'Recorded hours',
             formatDuration(row?.workedMinutes),

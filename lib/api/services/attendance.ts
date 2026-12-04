@@ -61,6 +61,7 @@ export function mapWorkContext(ctx: AttendanceContextResponse): MyWorkContext {
       timezone: ctx.organisation.timezone,
       pinLength: ctx.organisation.pinLength,
       allowPinEntry: ctx.organisation.allowPinEntry,
+      attendanceSecurity: ctx.organisation.attendanceSecurity,
     },
     employee: mapEmployee(ctx.employee),
     workplace: ctx.workplace ? mapWorkplace(ctx.workplace) : null,
@@ -91,6 +92,7 @@ export function mapAttendanceReceipt(
       attemptId: receipt.attemptId,
       verificationStatus: receipt.verificationStatus,
       code: receipt.error.code,
+      detail: receipt.error.detail,
       canRetry: receipt.error.canRetry,
       canRequestCorrection: receipt.error.canRequestCorrection,
     }
@@ -173,6 +175,7 @@ export const attendanceService = {
           clientRequestId,
           action,
           credential,
+          ...(input.assertion ? { assertion: input.assertion } : {}),
           location: {
             latitude: input.position.latitude,
             longitude: input.position.longitude,

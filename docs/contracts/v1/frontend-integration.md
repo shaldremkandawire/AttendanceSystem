@@ -1,8 +1,14 @@
 # Frontend connection guide
 
-This guide targets the current Nthawi API v1 implementation. Use the checked-in [OpenAPI document](./openapi.v1.json) as the source for endpoint details and the generated [TypeScript API types](../src/generated/api-types.ts) for compile-time request and response shapes.
+This guide targets the current Nthawi API v1 implementation. Use the checked-in [OpenAPI document](./openapi.v1.json) as the source for endpoint details and the generated [TypeScript API types](./api-types.ts) for compile-time request and response shapes. See [source-release.txt](./source-release.txt) for backend provenance and checksum verification.
 
-From the repository root, `pnpm --dir backend openapi` rebuilds the Nest application, exports the spec from its route/decorator metadata, and regenerates TypeScript types. `pnpm --dir backend contract:check` verifies route coverage and contract completeness.
+From the backend repository root, `pnpm openapi` rebuilds the Nest application, exports the spec from its route/decorator metadata, and regenerates TypeScript types. `pnpm contract:check` verifies route coverage and contract completeness. Copy the verified outputs into this directory, then update [source-release.txt](./source-release.txt) with the source revision, clean/dirty status, and SHA-256 values.
+
+## 8. Separate administrator application
+
+The administrator interface uses the backend’s dedicated `/platform/auth/login`, `/platform/auth/me` and `/platform/auth/logout` operations. Login requires password and a current six-digit TOTP; the API sets a separate `HttpOnly`, `Secure` production `ws_admin_session` cookie scoped to `/api/v1/platform`. Never submit the administrator OTP to ordinary `/auth/login`. The backend checks the exact `ADMIN_ORIGIN` and role/session on platform operations, independently of the frontend host routing.
+
+For employee personal verification, register through the generated `/organisations/{org}/attendance/security/registration/options` and `/registration` operations using browser WebAuthn. The first registration and every replacement remain pending until an owner reviews them. To clock when policy requires a credential, request fresh `/assertion/options` with the same action and `clientRequestId` that will be submitted, call `navigator.credentials.get`, then include the returned assertion in the `assertion` property of `AttemptInput`. The challenge is tied to the employee session, organisation, action and request UUID. The API verifies the assertion, credential status and policy before creating attendance. Do not store or transmit biometric samples; WebAuthn performs user verification on the device. A device credential does not prove who is physically holding the device.
 
 ## 1. Configure the API origin
 
@@ -12,7 +18,7 @@ The backend CORS policy allows credentialed calls from that exact origin. For un
 
 ## 2. Use the session cookie
 
-Set `credentials: 'include'` on every request. Login sets the `HttpOnly` `ws_session` cookie; the browser stores and sends it. Frontend code must not read the cookie or place a session token in local storage, URLs, logs, analytics or error reports.
+Set `credentials: 'include'` on every request. Ordinary user login sets the `HttpOnly` `ws_session` cookie; the separate administrator application uses `/platform/auth/login` and the `HttpOnly` `ws_admin_session` cookie. Frontend code must not read either cookie or place a session token in local storage, URLs, logs, analytics or error reports.
 
 Every `POST`, `PUT`, `PATCH` and `DELETE` request must send `X-Nthawi-Request: 1`. The API also accepts legacy `X-WorkSure-Request: 1`, but new clients should use the Nthawi header. Browsers supply the `Origin` header on writes; the origin must match backend `APP_ORIGIN`.
 
@@ -72,7 +78,7 @@ For a regenerated client, use the OpenAPI path types or regenerate from `openapi
 
 ## 4. Recommended application sequence
 
-1. **Authenticate:** register, verify the one-time activation token, then login. For a platform administrator, request a current six-digit authenticator code and include it as `otp` on login. Call `GET /auth/me` on app start to restore the user and active memberships.
+1. **Authenticate ordinary users:** register, verify the one-time activation token, then call `/auth/login`. Call `GET /auth/me` on app start to restore the user and active memberships. Platform administrators use the separate `/platform/auth/login`, `/platform/auth/me` and `/platform/auth/logout` contract on the configured administrator origin; that login requires TOTP and never goes through ordinary `/auth/login`.
 2. **Choose an organisation:** use `/organisations` and persist only the selected organisation ID/slug as UI preference. The server rechecks membership on every request.
 3. **Complete setup:** read `/organisations/{org}` or `/onboarding`; create a workplace, schedule and employee through the corresponding APIs; advance the onboarding step. Resume by reading server state after reload.
 4. **Load workspace data:** use the date-range endpoints for attendance and reports. Use role-filtered API results directly; do not broaden access by client-side filters or role flags.
@@ -80,6 +86,14 @@ For a regenerated client, use the OpenAPI path types or regenerate from `openapi
 6. **Resolve problems:** show rejected/review-required attempt results as unverified. A correction request is a separate workflow with a reason and optional proposed local times. Refresh correction state after review.
 7. **Use reports and exports:** parse report CSV as a file download. Stored exports require object storage; request an export, then use its short-lived URL promptly.
 8. **Handle billing:** display a payment submission as awaiting confirmation. The API records a manual reference and has no payment gateway callback or automatic transfer.
+
+For employer-required personal attendance verification, register with the generated WebAuthn creation options and wait for owner approval. Generate one `clientRequestId`, obtain assertion options for the same action and request ID, complete `navigator.credentials.get`, then submit the returned assertion alongside the original QR/PIN credential and a fresh location reading. Acquire location after the user verification step so an authenticator prompt does not age the selected coordinates. If either challenge or location evidence expires, start a new attempt with a new request ID; never replay an ambiguous attendance write without reconciling its receipt.
+
+### Selecting a workplace or attendance location
+
+- **Workplace:** start with no selection. Do not save a map’s initial centre or fallback coordinates. Show the chosen point, radius and uncertainty limit to the owner before confirmation. For a deliberate map selection send `locationSource: "MANUAL_MAP"`; never fabricate GPS evidence for it. For a device fix send `locationSource: "DEVICE_GEOLOCATION"`, `locationAccuracyMetres: position.coords.accuracy` and `locationCapturedAt: new Date(position.timestamp).toISOString()`. Send numeric `latitude` and `longitude` in either case. On `PUT`, supply a source only for a deliberate confirmation; an unchanged location does not require recapture for an unrelated edit.
+- **Clock attempt:** acquire location only on user action in a secure context with permission. Request a fresh high-accuracy estimate (`enableHighAccuracy: true`, `maximumAge: 0`, bounded timeout). If comparing several estimates, discard invalid/stale readings and select the freshest sufficiently accurate fix, preferring smaller uncertainty among comparable readings. Stop acquisition when selected, cancelled or timed out. Submit just `{latitude, longitude, accuracyMetres, capturedAt}` in `location` for either QR or PIN. Use the selected fix’s timestamp, not submission time. On denial or timeout, offer a retry or correction; never substitute a map pin.
+- **Feedback:** `stale_location`: reacquire/check device clock. `low_accuracy` with `detail: "uncertainty_over_limit"`: seek a clearer signal with lower reported accuracy. `low_accuracy` with `detail: "boundary_overlap"`: move farther inside the workplace and reacquire. `outside_boundary`: check the selected workplace and physical position. `invalid_workplace_configuration`: ask the owner to check the workplace boundary and credentials; employee retries cannot repair it. Do not expand the radius to make an attempt succeed. Display confirmed attendance only for `success: true`. Retry the same payload with the same UUID; a new reading requires a new UUID. See the [API contract](api-contract.md#attendance-attempts-and-corrections) for exact limits and statuses.
 
 ## 5. Date, time and filter handling
 
@@ -105,4 +119,3 @@ The backend sets `Cache-Control: no-store`. Avoid storing confidential employee 
 - The API does not provide an offline clock queue. Keep any unsent offline draft client-side and submit a correction request after reconnecting if the employee requests review.
 - Attendance, live, records and timesheets routes are aliases for the same role-scoped record collection. Attendance, punctuality and working-hours report names currently return the same daily summary fields.
 - Schedule deletion is an empty `200` response. Do not assume it returns `204`.
-

@@ -48,6 +48,11 @@ export function mapWorkplace(workplace: WorkplaceResponse): Workplace {
     latitude: workplace.latitude,
     longitude: workplace.longitude,
     radiusMeters: workplace.radiusMeters,
+    locationSource: workplace.locationSource,
+    locationAccuracyMetres: workplace.locationAccuracyMetres,
+    locationCapturedAt: workplace.locationCapturedAt,
+    locationConfirmedAt: workplace.locationConfirmedAt,
+    locationConfirmedBy: workplace.locationConfirmedBy,
     maxAccuracyMetres: workplace.maxAccuracyMetres,
     geofenceEnabled: workplace.geofenceEnabled,
     status: workplace.status,
@@ -97,6 +102,7 @@ function buildWorkplaceBody(input: WorkplaceInput): components['schemas']['Workp
     latitude: input.latitude,
     longitude: input.longitude,
     radiusMeters: Math.round(input.radiusMeters),
+    ...input.confirmation,
     ...(input.maxAccuracyMetres !== undefined
       ? { maxAccuracyMetres: Math.round(input.maxAccuracyMetres) }
       : {}),
@@ -104,6 +110,16 @@ function buildWorkplaceBody(input: WorkplaceInput): components['schemas']['Workp
     ...(input.timezone ? { timezone: input.timezone } : {}),
     ...(input.status ? { status: input.status } : {}),
   }
+}
+
+function buildCreateWorkplaceBody(
+  input: WorkplaceInput,
+): components['schemas']['CreateWorkplaceInput'] {
+  if (!input.confirmation) {
+    throw new Error('Confirm the workplace location before saving.')
+  }
+  const body = buildWorkplaceBody(input)
+  return { ...body, locationSource: input.confirmation.locationSource }
 }
 
 function buildScheduleBody(input: ScheduleInput): components['schemas']['ScheduleInput'] {
@@ -190,7 +206,7 @@ export const workforceService = {
   async createWorkplace(org: string, input: WorkplaceInput): Promise<Workplace> {
     const row = await getApiClient().request('/organisations/{org}/workplaces', 'post', {
       pathParams: { org },
-      body: buildWorkplaceBody(input),
+      body: buildCreateWorkplaceBody(input),
     })
     return mapWorkplace(row)
   },

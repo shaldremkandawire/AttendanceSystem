@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "playwright test",
-    "test:live": "playwright test -c playwright.live.config.ts"
+    "test:live": "playwright test -c playwright.live.config.ts",
+    "test:admin": "playwright test -c playwright.admin.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

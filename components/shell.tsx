@@ -30,7 +30,7 @@ import {
 } from 'lucide-react'
 import { Brand } from './brand'
 import { pendingKeysForSignOut } from '@/lib/attendance/drafts'
-import { clearCache, useApiAction, useNotifications } from '@/lib/api/hooks'
+import { LOCAL_SIGN_OUT, useApiAction, useNotifications } from '@/lib/api/hooks'
 import { useAuthSession } from '@/lib/api/session'
 import { DATA_SOURCE } from '@/lib/api/client'
 import {
@@ -45,7 +45,8 @@ import {
 import { QuickActions } from './quick-actions'
 import type { Membership, Session } from '@/lib/domain/types'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { describeError } from '@/lib/api/errors'
+import { isUnauthenticatedError } from '@/lib/api/errors'
+import { Loading, Recovery } from './recovery'
 
 type Context = {
   session: Session
@@ -86,8 +87,9 @@ const icons = {
 
 export function SignOut() {
   const { run, pending } = useApiAction()
-  const { session } = useShell()
   const auth = useAuthSession()
+  const session = auth.session
+  if (!session) return null
   return (
     <button
       className="btn outline"
@@ -101,14 +103,15 @@ export function SignOut() {
           )
         )
           return
-        if ((await run((api) => api.signOut())).ok) {
-          for (const key of drafts) localStorage.removeItem(key)
-          await auth.clearAuthenticated()
-          await clearCache()
-          // Drop all mounted tenant state and in-flight reads at the session boundary.
-          // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-          window.location.assign('/sign-in')
-        }
+        const response = navigator.onLine
+          ? await run((api) => api.signOut(), { onError: () => {} })
+          : null
+        const confirmed = response?.ok === true || Boolean(response && isUnauthenticatedError(response.error))
+        if (!confirmed) localStorage.setItem(LOCAL_SIGN_OUT, '1')
+        for (const key of drafts) localStorage.removeItem(key)
+        localStorage.removeItem(`nthawi.selectedOrg:${session.user.id}`)
+        await auth.clearAuthenticated()
+        window.location.replace(confirmed ? '/sign-in' : '/sign-in?local-sign-out=1')
       }}
     >
       <LogOut size={16} />
@@ -145,24 +148,15 @@ export function Shell({
   if (auth.status === 'loading') {
     return (
       <main className="gate">
-        <Brand />
-        <div role="status" className="loading">
-          Verifying your session…
-        </div>
+        <Loading message="Verifying your session…" />
       </main>
     )
   }
 
   if (auth.status === 'unavailable') {
-    const { title, description } = describeError(auth.error)
     return (
       <main className="gate">
-        <Brand />
-        <h1>{title}</h1>
-        <p>{description}</p>
-        <button className="btn primary" onClick={() => void auth.refresh()}>
-          Try again
-        </button>
+        <Recovery error={auth.error} retry={() => void auth.refresh()} />
       </main>
     )
   }
@@ -334,7 +328,7 @@ export function Shell({
                 </span>
               </>
             )}
-            <div className="row top-actions">
+            {!(area === 'employee' && sub === 'profile') && <div className="row top-actions">
               {area === 'workspace' && (
                 <Link
                   href={`${base}/notifications`}
@@ -386,15 +380,7 @@ export function Shell({
                       Employee clock →
                     </Link>
                   )}
-                  {area === 'employee' && workspaceMemberships.length > 0 && (
-                    <Link
-                      className="text-link"
-                      href={`/workspace/${encodeURIComponent(workspaceMemberships[0].organisationSlug)}/dashboard`}
-                    >
-                      Manager workspace →
-                    </Link>
-                  )}
-                  {DATA_SOURCE === 'api' && !session.platformAdmin && (
+                  {area !== 'employee' && DATA_SOURCE === 'api' && !session.platformAdmin && (
                     <Link className="text-link" href="/workspaces">
                       All organisations →
                     </Link>
@@ -402,15 +388,15 @@ export function Shell({
                   <SignOut />
                 </div>
               </details>
-            </div>
+            </div>}
           </header>
-          <main id="content" className="workspace-content" key={`${base}:${sub}`}>
-            <p className="workspace-label">
+          <main id="content" className="workspace-content" key={`${session.user.id}:${effectiveSlug}:${base}:${sub}`}>
+            {!(area === 'employee' && sub === 'profile') && <p className="workspace-label">
               <BadgeCheck size={14} />
               {name}
               {DATA_SOURCE === 'sample' && <Link href="/preview">Development preview</Link>}
-            </p>
-            {params.get('q') && (
+            </p>}
+            {sub !== 'profile' && params.get('q') && (
               <div className="active-search" role="group" aria-label="Applied search">
                 Search: <strong>{params.get('q')}</strong>
                 <button

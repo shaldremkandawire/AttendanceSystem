@@ -1,0 +1,330 @@
+name: Verify and publish Nthawi frontend container
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'release/**'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BACKEND_REPOSITORY: techpact-team/NthawiBackend
+  BACKEND_REF: '506a0677e169c2eb3497de92d9ae28601163d50e'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Verify release files and LF line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in \
+            .dockerignore .gitattributes .gitignore Dockerfile \
+            .github/workflows/frontend-container.yml proxy.ts \
+            scripts/start-standalone.mjs \
+            docs/contracts/v1/openapi.v1.json \
+            docs/contracts/v1/api-types.ts \
+            docs/contracts/v1/source-release.txt; do
+            test -f "$f"
+            git ls-files --error-unmatch "$f" >/dev/null
+            if grep -q $'\r' "$f"; then
+              echo "CRLF detected in $f" >&2
+              exit 1
+            fi
+          done
+
+          for pattern in '*.log' 'debug.log' '*.pem' '*.key' '*.dump' 'docs/phase36/*.png'; do
+            git check-ignore -q "$pattern"
+          done
+          ! git check-ignore -q docs/contracts/v1/openapi.v1.json
+
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build frontend for browser and standalone tests
+        env:
+          NEXT_PUBLIC_MAP_STYLE_URL: ${{ vars.NEXT_PUBLIC_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/positron' }}
+          NEXT_PUBLIC_SATELLITE_STYLE_URL: ${{ vars.NEXT_PUBLIC_SATELLITE_STYLE_URL }}
+          NEXT_PUBLIC_SUPPORT_EMAIL: ${{ vars.NEXT_PUBLIC_SUPPORT_EMAIL }}
+          NEXT_PUBLIC_SUPPORT_PHONE: ${{ vars.NEXT_PUBLIC_SUPPORT_PHONE }}
+        run: pnpm build
+
+      - name: Playwright regression tests
+        env:
+          NEXT_PUBLIC_MAP_STYLE_URL: ${{ vars.NEXT_PUBLIC_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/positron' }}
+        run: pnpm test
+
+      - name: Check out verified backend source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BACKEND_REPOSITORY }}
+          ref: ${{ env.BACKEND_REF }}
+          path: backend-src
+          persist-credentials: false
+
+      - name: Install locked backend dependencies
+        run: pnpm --dir backend-src install --frozen-lockfile
+
+      - name: Configure isolated test environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres=$(openssl rand -hex 24)
+          app=$(openssl rand -hex 24)
+          migration=$(openssl rand -hex 24)
+          credential=$(openssl rand -base64 32)
+          for secret in "$postgres" "$app" "$migration" "$credential"; do
+            echo "::add-mask::$secret"
+          done
+          {
+            echo "POSTGRES_DB=nthawi_test"
+            echo "POSTGRES_PASSWORD=$postgres"
+            echo "APP_DB_PASSWORD=$app"
+            echo "MIGRATION_DB_PASSWORD=$migration"
+            echo "MIGRATION_DATABASE_URL=postgresql://nthawi_migrate:$migration@127.0.0.1:55432/nthawi_test"
+            echo "DATABASE_URL=postgresql://nthawi_app:$app@127.0.0.1:55432/nthawi_test"
+            echo "APP_ORIGIN=http://localhost:3000"
+            echo "ADMIN_ORIGIN=http://127.0.0.1:3191"
+            echo "CREDENTIAL_KEY=$credential"
+            echo "SMTP_URL=smtp://127.0.0.1:51025"
+            echo "MAIL_FROM=ci@nthawi.test"
+            echo "NTHAWI_API_ORIGIN=http://localhost:3001"
+            echo "NTHAWI_MAILPIT_URL=http://127.0.0.1:58025"
+            echo "NTHAWI_TEST_DB_CONTAINER=nthawi-web-ci-db-1"
+            echo "NTHAWI_TEST_DB_NAME=nthawi_test"
+          } >> "$GITHUB_ENV"
+
+      - name: Start isolated database and mail services
+        run: docker compose -p nthawi-web-ci -f backend-src/backend/compose.yml up -d --wait db mail
+
+      - name: Apply backend migrations
+        run: pnpm --dir backend-src/backend migrate
+
+      - name: API contract completeness and schema parity
+        run: |
+          set -euo pipefail
+          pnpm --dir backend-src/backend contract:check
+          for pair in \
+            "docs/contracts/v1/openapi.v1.json backend-src/backend/docs/openapi.v1.json" \
+            "docs/contracts/v1/api-types.ts backend-src/backend/src/generated/api-types.ts"; do
+            read -r frontend backend <<< "$pair"
+            frontend_hash=$(sha256sum "$frontend" | cut -d' ' -f1)
+            backend_hash=$(sha256sum "$backend" | cut -d' ' -f1)
+            echo "$frontend $frontend_hash"
+            test "$frontend_hash" = "$backend_hash"
+          done
+
+      - name: Build verified backend image
+        run: docker build -f backend-src/backend/infrastructure/docker/api.Dockerfile -t nthawi-api:verified backend-src
+
+      - name: Start backend API
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name nthawi-web-ci-api --network host \
+            -e NODE_ENV=development -e PORT=3001 \
+            -e DATABASE_URL -e CREDENTIAL_KEY -e SMTP_URL -e MAIL_FROM \
+            -e APP_ORIGIN -e ADMIN_ORIGIN \
+            nthawi-api:verified
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/api/v1/health/ready >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = true
+
+      - name: Start ordinary frontend for live tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOSTNAME=127.0.0.1 PORT=3000 \
+            NTHAWI_API_ORIGIN=http://localhost:3001 \
+            NTHAWI_ADMIN_ORIGIN=http://127.0.0.1:3191 \
+            node scripts/start-standalone.mjs > "$RUNNER_TEMP/nthawi-web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/nthawi-web.pid"
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/sign-in >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != true ]; then
+            cat "$RUNNER_TEMP/nthawi-web.log"
+            exit 1
+          fi
+
+      - name: Live full-stack and API contract UI tests
+        env:
+          NTHAWI_LIVE_FRONTEND_URL: http://localhost:3000
+        run: pnpm test:live
+
+      - name: Dedicated administrative application tests
+        run: pnpm test:admin
+
+      - name: Stop host frontend before container smoke test
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/nthawi-web.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/nthawi-web.pid")" 2>/dev/null || true
+          fi
+
+      - name: Build production frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: nthawi-web:verified
+          build-args: |
+            NEXT_PUBLIC_MAP_STYLE_URL=${{ vars.NEXT_PUBLIC_MAP_STYLE_URL }}
+            NEXT_PUBLIC_SATELLITE_STYLE_URL=${{ vars.NEXT_PUBLIC_SATELLITE_STYLE_URL }}
+            NEXT_PUBLIC_SUPPORT_EMAIL=${{ vars.NEXT_PUBLIC_SUPPORT_EMAIL }}
+            NEXT_PUBLIC_SUPPORT_PHONE=${{ vars.NEXT_PUBLIC_SUPPORT_PHONE }}
+
+      - name: Verify two runtime processes from the same image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker run --rm --entrypoint id nthawi-web:verified -u)" != "0"
+
+          docker run -d --name nthawi-web-ci-ordinary --network host \
+            -e HOSTNAME=127.0.0.1 -e PORT=4100 \
+            -e NTHAWI_API_ORIGIN=http://localhost:3001 \
+            -e NTHAWI_ADMIN_ORIGIN=http://127.0.0.1:3191 \
+            nthawi-web:verified
+          docker run -d --name nthawi-web-ci-admin --network host \
+            -e HOSTNAME=127.0.0.1 -e PORT=4102 \
+            -e NTHAWI_APP_AREA=admin \
+            -e NTHAWI_ADMIN_ORIGIN=http://127.0.0.1:4102 \
+            -e NTHAWI_API_ORIGIN=http://localhost:3001 \
+            nthawi-web:verified
+
+          for port in 4100 4102; do
+            ready=false
+            for _ in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:$port/sign-in" >/dev/null || \
+                 curl -fsS "http://127.0.0.1:$port/admin/sign-in" >/dev/null; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            test "$ready" = true
+          done
+
+          curl -fsS http://127.0.0.1:4100/sign-in | grep -q 'Welcome back'
+          ! curl -fsS http://127.0.0.1:4100/sign-in | grep -q 'Authenticator code'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4100/platform/organisations)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4100/admin/sign-in)" = "404"
+          curl -fsSL http://127.0.0.1:4102/ | grep -q 'Super Admin sign in'
+          test "$(curl -s -o /dev/null -w '%{http_code}' \
+            -X POST -H 'origin: https://untrusted.example' \
+            -H 'x-nthawi-request: 1' -H 'x-nthawi-client: 36.1' \
+            -H 'content-type: application/json' \
+            -d '{"email":"ci@example.test","password":"invalid","otp":"000000"}' \
+            http://127.0.0.1:4102/api/v1/platform/auth/login)" = "403"
+
+          curl -sI http://127.0.0.1:4100/sw.js | grep -qi 'cache-control: no-cache, no-store, must-revalidate'
+          curl -sI http://127.0.0.1:4100/api/v1/health/live | grep -qi 'cache-control: no-store'
+
+      - name: Save verified release image
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: docker save -o verified-web-image.tar nthawi-web:verified
+
+      - name: Retain verified image artifact
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-web-image
+          path: verified-web-image.tar
+          retention-days: 3
+          compression-level: 0
+
+      - name: Clean up isolated services
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f nthawi-web-ci-api nthawi-web-ci-ordinary nthawi-web-ci-admin >/dev/null 2>&1 || true
+          docker compose -p nthawi-web-ci -f backend-src/backend/compose.yml down >/dev/null 2>&1 || true
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-web-image
+
+      - name: Validate supported version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "Unsupported release tag: $TAG" >&2
+            exit 1
+          fi
+
+      - name: Load verified image
+        run: docker load -i verified-web-image.tar
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish verified frontend image
+        env:
+          IMAGE: ghcr.io/techpact-team/attendancesystem-web
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker tag nthawi-web:verified "${IMAGE,,}:$TAG"
+          docker push "${IMAGE,,}:$TAG"

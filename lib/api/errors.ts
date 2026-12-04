@@ -49,13 +49,19 @@ export class ApiHttpError extends Error {
 const contractCodes = [
   'INVALID_INPUT',
   'UNAUTHENTICATED',
+  'SESSION_EXPIRED',
+  'RECENT_LOGIN_REQUIRED',
   'FORBIDDEN',
   'NOT_FOUND',
   'CONFLICT',
   'TOO_LARGE',
   'RATE_LIMITED',
   'UNAVAILABLE',
+  'REQUEST_TIMEOUT',
   'SERVER_ERROR',
+  'ATTENDANCE_VERIFICATION_FAILED',
+  'CREDENTIAL_PENDING',
+  'CREDENTIAL_REVOKED',
 ] as const satisfies readonly ContractApiErrorCode[]
 
 const contractCodeSet = new Set<string>(contractCodes)
@@ -75,6 +81,16 @@ export const httpErrorCopy: Record<ApiHttpErrorCode, ErrorCopy> & {
       code: 'UNAUTHENTICATED',
       title: 'Please sign in again',
       description: 'Your session has ended. Sign in to continue.',
+    },
+    SESSION_EXPIRED: {
+      code: 'SESSION_EXPIRED',
+      title: 'Please sign in again',
+      description: 'Your session has ended. Sign in to continue.',
+    },
+    RECENT_LOGIN_REQUIRED: {
+      code: 'RECENT_LOGIN_REQUIRED',
+      title: 'Sign in again to continue',
+      description: 'For your security, sign in again before registering an attendance credential.',
     },
     FORBIDDEN: {
       code: 'FORBIDDEN',
@@ -106,10 +122,30 @@ export const httpErrorCopy: Record<ApiHttpErrorCode, ErrorCopy> & {
       title: 'The service is temporarily unavailable',
       description: 'Please try again in a moment.',
     },
+    REQUEST_TIMEOUT: {
+      code: 'REQUEST_TIMEOUT',
+      title: 'This request took too long',
+      description: 'Check whether it completed before trying again.',
+    },
     SERVER_ERROR: {
       code: 'SERVER_ERROR',
       title: 'Something went wrong on our side',
       description: 'Please try again in a moment.',
+    },
+    ATTENDANCE_VERIFICATION_FAILED: {
+      code: 'ATTENDANCE_VERIFICATION_FAILED',
+      title: 'Personal verification failed',
+      description: 'Use an approved attendance credential and try again, or request an attendance exception.',
+    },
+    CREDENTIAL_PENDING: {
+      code: 'CREDENTIAL_PENDING',
+      title: 'Credential awaiting approval',
+      description: 'Your employer must approve this attendance credential before it can be used.',
+    },
+    CREDENTIAL_REVOKED: {
+      code: 'CREDENTIAL_REVOKED',
+      title: 'Credential no longer active',
+      description: 'Register a replacement attendance credential or request an attendance exception.',
     },
     NETWORK_ERROR: {
       code: 'NETWORK_ERROR',
@@ -139,6 +175,7 @@ export const httpErrorCopy: Record<ApiHttpErrorCode, ErrorCopy> & {
         401: 'UNAUTHENTICATED',
         403: 'FORBIDDEN',
         404: 'NOT_FOUND',
+        408: 'REQUEST_TIMEOUT',
         409: 'CONFLICT',
         413: 'TOO_LARGE',
         429: 'RATE_LIMITED',
@@ -225,10 +262,12 @@ export function describeError(error: unknown): {
 } {
   if (error instanceof ApiHttpError) {
     const copy = httpErrorCopy[error.code]
+    if (error.code === 'NETWORK_ERROR' && typeof navigator !== 'undefined' && navigator.onLine)
+      return httpErrorCopy.UNAVAILABLE
     return {
       code: error.code,
       title: copy.title,
-      description: error.message || copy.description,
+      description: copy.description,
     }
   }
   if (error instanceof ApiError) {
@@ -243,13 +282,13 @@ export function describeError(error: unknown): {
 }
 
 export function isUnauthenticatedError(error: unknown): boolean {
-  if (error instanceof ApiHttpError) return error.status === 401 || error.code === 'UNAUTHENTICATED'
+  if (error instanceof ApiHttpError) return error.status === 401 || error.code === 'UNAUTHENTICATED' || error.code === 'SESSION_EXPIRED'
   if (error instanceof ApiError) return error.code === 'unauthenticated'
   return false
 }
 
 export function isTransientNetworkError(error: unknown): boolean {
-  if (error instanceof ApiHttpError) return error.code === 'NETWORK_ERROR' || error.code === 'TIMEOUT'
+  if (error instanceof ApiHttpError) return error.code === 'NETWORK_ERROR' || error.code === 'TIMEOUT' || error.code === 'REQUEST_TIMEOUT' || error.code === 'INVALID_RESPONSE' || (error.status ?? 0) >= 500
   if (error instanceof ApiError) return error.code === 'network' || error.code === 'timeout'
   return false
 }

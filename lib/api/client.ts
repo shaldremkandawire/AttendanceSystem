@@ -5,7 +5,7 @@ import { createLiveApi } from './live'
 
 const DATA_MODE = process.env.NEXT_PUBLIC_NTHAWI_DATA_MODE ?? 'live'
 const DEMO_ENABLED = process.env.NODE_ENV !== 'production' && DATA_MODE === 'demo'
-const API_BASE_URL = process.env.NEXT_PUBLIC_NTHAWI_API_BASE_URL?.trim() || '/api/v1'
+const API_BASE_URL = process.env.NODE_ENV === 'production' ? '/api/v1' : process.env.NEXT_PUBLIC_NTHAWI_API_BASE_URL?.trim() || '/api/v1'
 
 export type DataSource = 'api' | 'sample' | 'none'
 

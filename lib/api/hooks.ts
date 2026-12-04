@@ -1,15 +1,18 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import useSWR, { mutate, type SWRConfiguration } from 'swr'
 
 import { getApi } from './client'
 import type { AttendanceFilterRange, DateRange, NthawiApi } from './contract'
 import { clearIssuedPins } from './ephemeral-pins'
-import { ApiHttpError, describeError } from './errors'
+import { ApiHttpError, describeError, isTransientNetworkError, isUnauthenticatedError } from './errors'
 
 type Key = readonly [resource: string, ...scope: unknown[]] | null
+export const QueryIdentity = createContext<string | null>(null)
+export const SESSION_CHANGE = 'nthawi.session-change'
+export const LOCAL_SIGN_OUT = 'nthawi.signed-out'
 
 const TENANT_RESOURCES = new Set([
   'organisation',
@@ -36,13 +39,23 @@ const TENANT_RESOURCES = new Set([
   'my-corrections',
 ])
 
-function useApiQuery<T>(
+export function useApiQuery<T>(
   key: Key,
   load: (api: NthawiApi) => Promise<T>,
   config?: SWRConfiguration<T>,
 ) {
-  return useSWR<T>(key, async () => load(await getApi()), {
-    revalidateOnFocus: false,
+  const identity = useContext(QueryIdentity)
+  const scopedKey = key && identity && key[0] !== 'session' ? [...key, identity] : key
+  return useSWR<T>(scopedKey, async () => load(await getApi()), {
+    revalidateOnFocus: true,
+    revalidateOnReconnect: true,
+    onError(error) {
+      if (key?.[0] !== 'session' && isUnauthenticatedError(error)) {
+        void mutate(['session'])
+      } else if (identity && isTransientNetworkError(error)) {
+        toast('Could not refresh records', { id: 'refresh-failed', description: describeError(error).description })
+      }
+    },
     errorRetryCount: 1,
     onErrorRetry(error, _key, _config, revalidate, { retryCount }) {
       if (retryCount >= 1) return
@@ -117,7 +130,8 @@ export function useApiAction() {
 
 /* ── Session ──────────────────────────────────────────────────────────── */
 
-export const useSession = () => useApiQuery(['session'], (api) => api.getSession())
+export const useSession = () => useApiQuery(['session'], (api) =>
+  localStorage.getItem(LOCAL_SIGN_OUT) ? Promise.resolve(null) : api.getSession())
 export const useOrganisations = (enabled = true) =>
   useApiQuery(enabled ? ['organisations'] : null, (api) => api.listOrganisations())
 export const usePlans = () => useApiQuery(['plans'], (api) => api.listPlans())

@@ -4,14 +4,15 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from 'react'
 import { mutate } from 'swr'
 
-import { isUnauthenticatedError } from '@/lib/api/errors'
-import { clearCache, clearTenantCache, useSession } from '@/lib/api/hooks'
+import { isTransientNetworkError, isUnauthenticatedError } from '@/lib/api/errors'
+import { clearCache, clearTenantCache, LOCAL_SIGN_OUT, QueryIdentity, SESSION_CHANGE, useSession } from '@/lib/api/hooks'
 import type { Session } from '@/lib/domain/types'
 
 export type SessionStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'unavailable'
@@ -52,10 +53,17 @@ function writeOrgPreference(userId: string, slug: string | null) {
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const query = useSession()
+  useEffect(() => {
+    const accountChanged = (e: StorageEvent) => {
+      if (e.key === SESSION_CHANGE || e.key === LOCAL_SIGN_OUT) location.reload()
+    }
+    window.addEventListener('storage', accountChanged)
+    return () => window.removeEventListener('storage', accountChanged)
+  }, [])
   const [orgChoice, setOrgChoice] = useState<{ userId: string; slug: string | null } | null>(null)
 
   let status: SessionStatus
-  if (query.error) {
+  if (query.error && !(query.data && isTransientNetworkError(query.error))) {
     status = isUnauthenticatedError(query.error) ? 'unauthenticated' : 'unavailable'
   } else if (query.data === undefined) {
     status = 'loading'
@@ -78,11 +86,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [session, orgChoice])
 
   const setAuthenticated = useCallback(async (nextSession: Session) => {
+    localStorage.removeItem(LOCAL_SIGN_OUT)
+    localStorage.setItem(SESSION_CHANGE, crypto.randomUUID())
     await clearCache()
     await mutate(['session'], nextSession, { revalidate: false })
   }, [])
 
   const clearAuthenticated = useCallback(async () => {
+    localStorage.setItem(SESSION_CHANGE, crypto.randomUUID())
     setOrgChoice(null)
     await clearCache()
     await mutate(['session'], null, { revalidate: false })
@@ -122,7 +133,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     ],
   )
 
-  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
+  return <SessionContext.Provider value={value}><QueryIdentity.Provider value={session?.user.id ?? null}>{children}</QueryIdentity.Provider></SessionContext.Provider>
 }
 
 export function useAuthSession() {

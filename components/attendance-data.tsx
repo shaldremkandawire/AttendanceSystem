@@ -33,6 +33,7 @@ import { DEFAULT_TIMEZONE } from '@/lib/config/site'
 import { downloadFile } from '@/lib/csv'
 import type {
   AttendanceRecord,
+  DashboardSummary,
   DashboardTrendRow,
   Employee,
   Presence,
@@ -85,17 +86,8 @@ function mapServerRecordsToRows(
   return records.map((record) => {
     const employee = employeeById.get(record.employeeId) ?? {
       id: record.employeeId,
-      organisationId: record.organisationId,
       fullName: record.employeeId,
-      email: '',
       employeeCode: '',
-      position: '',
-      workplaceId: record.workplaceId,
-      scheduleId: null,
-      role: 'employee',
-      supervisedWorkplaceIds: [],
-      status: 'active',
-      createdAt: record.date,
     }
     return {
       key: `${record.id}:${record.date}`,
@@ -398,12 +390,58 @@ function ServerTrendsTable({
           row.late,
           row.absent,
           row.incomplete,
-          formatDuration(Math.round(row.grossDurationSeconds / 60)),
-          row.attendancePercent === null ? 'Unavailable' : `${Math.round(row.attendancePercent)}%`,
-          row.punctualityPercent === null ? 'Unavailable' : `${Math.round(row.punctualityPercent)}%`,
+          formatDuration(row.checkedOut && row.grossDurationSeconds !== null
+            ? row.grossDurationSeconds / 60
+            : null),
+          row.attendancePercent === null ? '—' : `${Math.round(row.attendancePercent)}%`,
+          row.punctualityPercent === null ? '—' : `${Math.round(row.punctualityPercent)}%`,
         ])}
       empty="No daily summary rows for this period."
     />
+  )
+}
+
+function AttendanceSummaryMetrics({
+  summary,
+  hideEmpty,
+}: {
+  summary: DashboardSummary
+  hideEmpty: boolean
+}) {
+  const items: [string, string | number][] = [
+    ['Expected', summary.expected],
+    ['Checked in', summary.checkedIn],
+    ['On time', summary.onTime],
+    ['Late arrivals', summary.late],
+    ['Not checked in', summary.overdue + summary.notYet],
+    ['Checked out', summary.checkedOut],
+  ]
+  const rates: [string, number | null][] = [
+    ['Attendance rate', summary.attendancePercent],
+    ['Punctuality rate', summary.punctualityPercent],
+  ]
+  for (const [label, percent] of rates) {
+    if (percent !== null || !hideEmpty) {
+      items.push([label, percent === null ? '—' : `${Math.round(percent)}%`])
+    }
+  }
+  const minutes = summary.grossDurationSeconds === null
+    ? null
+    : Math.round(summary.grossDurationSeconds / 60)
+  const showHours = summary.checkedOut > 0
+  if (showHours) items.push(['Gross elapsed hours', formatDuration(minutes)])
+
+  return (
+    <>
+      <Metrics items={items} />
+      {showHours && (
+        <p className="caption">
+          Gross elapsed hours report total shift duration without unpaid break deductions.
+          Incomplete sessions have no completed duration. Historical ranges reflect materialised
+          shifts only.
+        </p>
+      )}
+    </>
   )
 }
 
@@ -581,36 +619,7 @@ function LiveAttendanceView({ page }: { page: string }) {
         {!live && !dashboard && <Range from={from} to={to} today={today} setRange={setRange} />}
       </div>
       {(dashboard || live || report) && summary && (
-        <>
-          <Metrics
-            items={[
-              ['Expected', summary.expected],
-              ['Checked in', summary.checkedIn],
-              ['On time', summary.onTime],
-              ['Late arrivals', summary.late],
-              ['Not checked in', summary.overdue + summary.notYet],
-              ['Checked out', summary.checkedOut],
-              [
-                'Attendance rate',
-                summary.attendancePercent === null
-                  ? 'Unavailable'
-                  : `${Math.round(summary.attendancePercent)}%`,
-              ],
-              [
-                'Punctuality rate',
-                summary.punctualityPercent === null
-                  ? 'Unavailable'
-                  : `${Math.round(summary.punctualityPercent)}%`,
-              ],
-              ['Gross elapsed hours', formatDuration(Math.round(summary.grossDurationSeconds / 60))],
-            ]}
-          />
-          <p className="caption">
-            Gross elapsed hours report total shift duration without unpaid break deductions.
-            Incomplete sessions have no completed duration. Historical ranges reflect materialised
-            shifts only.
-          </p>
-        </>
+        <AttendanceSummaryMetrics summary={summary} hideEmpty={owner && dashboard} />
       )}
 
       {!report && (

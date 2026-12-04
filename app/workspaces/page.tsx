@@ -6,14 +6,12 @@ import { AccountSecurityPanel } from '@/components/account'
 import { Brand } from '@/components/brand'
 import { Empty, Form, Heading, human, Modal, Panel } from '@/components/work-ui'
 import { describeError } from '@/lib/api/errors'
-import { clearCache, useApiAction } from '@/lib/api/hooks'
+import { SignOut } from '@/components/shell'
 import { useAuthSession } from '@/lib/api/session'
-import { pendingKeysForSignOut } from '@/lib/attendance/drafts'
 
 export default function WorkspacesPage() {
   const auth = useAuthSession()
   const router = useRouter()
-  const { run, pending } = useApiAction()
 
   if (auth.status === 'loading') {
     return (
@@ -82,29 +80,7 @@ export default function WorkspacesPage() {
                 />
               )}
             </Modal>
-            <button
-              className="btn outline"
-              disabled={pending}
-              onClick={async () => {
-                const drafts = pendingKeysForSignOut(session)
-                if (
-                  drafts.length &&
-                  !window.confirm(
-                    'There is unsent attendance on this device. Sign out and clear your pending time?',
-                  )
-                )
-                  return
-                if ((await run((api) => api.signOut())).ok) {
-                  for (const key of drafts) localStorage.removeItem(key)
-                  await auth.clearAuthenticated()
-                  await clearCache()
-                  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-                  window.location.assign('/sign-in')
-                }
-              }}
-            >
-              Sign out
-            </button>
+            <SignOut />
           </div>
         </Heading>
 

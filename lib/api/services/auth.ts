@@ -48,6 +48,10 @@ export function mapInvitation(preview: InvitationPreviewResponse): Invitation {
 export const authService = {
   async getSession(): Promise<Session | null> {
     try {
+      if (isAdminPage()) {
+        const user = await getApiClient().request('/platform/auth/me', 'get', {})
+        return { user: mapSafeUser(user), memberships: [], platformAdmin: true }
+      }
       const description = await getApiClient().request('/auth/me', 'get', {})
       return mapSession(description)
     } catch (error) {
@@ -63,18 +67,24 @@ export const authService = {
 
   async signIn(input: { email: string; password: string; otp?: string }): Promise<Session> {
     const otp = input.otp?.trim()
+    if (isAdminPage()) {
+      if (!otp) throw new ApiHttpError('UNAUTHENTICATED', 401, 'Authenticator code required.')
+      const user = await getApiClient().request('/platform/auth/login', 'post', {
+        body: { email: input.email.trim().toLowerCase(), password: input.password, otp },
+      })
+      return { user: mapSafeUser(user), memberships: [], platformAdmin: true }
+    }
     const description = await getApiClient().request('/auth/login', 'post', {
       body: {
         email: input.email.trim().toLowerCase(),
         password: input.password,
-        ...(otp ? { otp } : {}),
       },
     })
     return mapSession(description)
   },
 
   async signOut(): Promise<void> {
-    await getApiClient().request('/auth/logout', 'post', {})
+    await getApiClient().request(isAdminPage() ? '/platform/auth/logout' : '/auth/logout', 'post', {})
   },
 
   async register(input: RegistrationInput): Promise<void> {
@@ -147,4 +157,8 @@ export const authService = {
       body: { password },
     })
   },
+}
+
+function isAdminPage() {
+  return typeof window !== 'undefined' && /^\/(?:admin|platform)\//.test(window.location.pathname)
 }

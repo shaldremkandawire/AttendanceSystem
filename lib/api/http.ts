@@ -1,6 +1,7 @@
 import type { components, paths } from '@/docs/contracts/v1/api-types'
 
 import { ApiHttpError, type ApiHttpErrorCode, httpErrorCopy, readApiError } from './errors'
+import { CLIENT_REVISION } from './revision'
 
 type ApiPrefix = '/api/v1'
 const DEFAULT_TIMEOUT_MS = 20_000
@@ -177,7 +178,10 @@ export function createApiClient({
     const body = options.body
 
     if (body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-    if (WRITE_METHODS.has(method)) headers.set('X-Nthawi-Request', '1')
+    if (WRITE_METHODS.has(method)) {
+      headers.set('X-Nthawi-Request', '1')
+      headers.set('X-Nthawi-Client', CLIENT_REVISION)
+    }
 
     const controller = new AbortController()
     let timedOut = false

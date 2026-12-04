@@ -1,0 +1,10 @@
+# Normalize release-critical text files to LF on all platforms.
+* text=auto
+
+docs/contracts/v1/openapi.v1.json text eol=lf
+docs/contracts/v1/api-types.ts text eol=lf
+docs/contracts/v1/source-release.txt text eol=lf
+.github/workflows/*.yml text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+.gitignore text eol=lf

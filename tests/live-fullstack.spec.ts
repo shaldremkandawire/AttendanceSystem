@@ -1,7 +1,21 @@
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
 const MAILPIT_URL = process.env.NTHAWI_MAILPIT_URL || 'http://localhost:58025'
 const API_ORIGIN = process.env.NTHAWI_API_ORIGIN || 'http://localhost:3001'
+const FRONTEND_URL = process.env.NTHAWI_LIVE_FRONTEND_URL || 'http://localhost:3000'
+const DB_CONTAINER = process.env.NTHAWI_TEST_DB_CONTAINER || 'nthawi-phase35b-test-db-1'
+const DB_NAME = process.env.NTHAWI_TEST_DB_NAME || 'nthawi35b'
+
+/** The live harness uses the isolated Docker PostGIS database for legacy fixtures. */
+function sql(statement: string) {
+  return execFileSync(
+    'docker',
+    ['exec', DB_CONTAINER, 'psql', '-U', 'postgres', '-d', DB_NAME, '-Atc', statement],
+    { encoding: 'utf8' },
+  ).trim()
+}
 
 async function waitForEmailLink(
   request: APIRequestContext,
@@ -70,7 +84,19 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
 
   const swRes = await request.get('/sw.js')
   expect(swRes.status()).toBe(200)
-  expect(await swRes.text()).toContain("url.pathname.startsWith('/api/v1/')")
+  const serviceWorker = await swRes.text()
+  expect(serviceWorker).toContain("url.pathname.startsWith('/api/v1/')")
+  expect(serviceWorker).toContain("const cacheName = 'nthawi-public-v5'")
+  await expect.poll(() => ownerPage.evaluate(() => Boolean(navigator.serviceWorker?.controller))).toBe(true)
+  const cachedPublicPaths = await ownerPage.evaluate(async () =>
+    (await Promise.all((await caches.keys()).map(async (name) =>
+      (await (await caches.open(name)).keys()).map((request) => new URL(request.url).pathname),
+    ))).flat(),
+  )
+  expect(cachedPublicPaths).toEqual(expect.arrayContaining([
+    '/offline.html', '/nthawi.svg', '/nthawi-192.png', '/nthawi-512.png',
+  ]))
+  expect(cachedPublicPaths.some((path) => path.startsWith('/api/v1/'))).toBe(false)
 
   // Proxy restrictions & origin checks against live Next proxy + backend
   const blockedDocs = await request.get('/api/v1/docs')
@@ -81,7 +107,7 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   expect(blockedTraversal.status()).toBe(404)
 
   const missingHeaderWrite = await request.post(`${API_ORIGIN}/api/v1/auth/login`, {
-    headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
+    headers: { origin: process.env.NTHAWI_LIVE_FRONTEND_URL || 'http://localhost:3000', 'content-type': 'application/json' },
     data: { email: ownerEmail, password },
   })
   expect(missingHeaderWrite.status()).toBe(403)
@@ -128,10 +154,13 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   expect(storageAudit.cookie).not.toContain('ws_session')
   expect(storageAudit.local).not.toContain('ws_session')
   expect(storageAudit.session).not.toContain('ws_session')
+  const authenticatedMe = await ownerContext.request.get('/api/v1/auth/me')
+  expect(authenticatedMe.status()).toBe(200)
+  expect(authenticatedMe.headers()['cache-control']).toBe('no-store')
 
-  // Non-admin must receive 403 / restricted access on platform routes
-  await ownerPage.goto('/platform/organisations')
-  await expect(ownerPage.getByRole('heading', { name: 'Access is restricted' })).toBeVisible()
+  // Ordinary users cannot reach the dedicated administrative application.
+  const ordinaryPlatformAccess = await ownerContext.request.get('/platform/organisations')
+  expect(ordinaryPlatformAccess.status()).toBe(404)
 
   /* ── 3. Resumable onboarding, workplaces (QR + PIN), schedules, employees ── */
   await ownerPage.goto(`/workspace/${orgSlug}/dashboard`)
@@ -141,10 +170,27 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   // Step: Workplace
   await ownerPage.getByLabel('Workplace name').fill('Main Gate')
   await ownerPage.getByLabel('Street address').fill('Area 3, Lilongwe')
-  await ownerPage.getByLabel('Latitude', { exact: true }).fill('-13.98312')
-  await ownerPage.getByLabel('Longitude', { exact: true }).fill('33.77418')
   await ownerPage.getByLabel('Allowed radius (metres)').fill('150')
+  await ownerContext.grantPermissions(['geolocation'])
+  await ownerContext.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 7.75 })
+  await ownerPage.getByRole('button', { name: 'Detect precise location' }).click()
+  await ownerPage.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const created = ownerPage.waitForResponse((res) => res.url().endsWith('/workplaces') && res.request().method() === 'POST')
   await ownerPage.getByRole('button', { name: 'Create workplace and codes' }).click()
+  const createdResponse = await created
+  const deviceBody = createdResponse.request().postDataJSON()
+  expect(deviceBody).toMatchObject({
+    latitude: -13.98312,
+    longitude: 33.77418,
+    radiusMeters: 150,
+    locationSource: 'DEVICE_GEOLOCATION',
+    locationAccuracyMetres: 7.75,
+  })
+  expect(deviceBody.locationCapturedAt).toMatch(/Z$/)
+  const workplace = await createdResponse.json()
+  expect(workplace).toMatchObject({ latitude: -13.98312, longitude: 33.77418,
+    locationSource: 'DEVICE_GEOLOCATION', locationAccuracyMetres: 7.75, radiusMeters: 150 })
+  expect(Date.parse(workplace.locationCapturedAt)).toBeLessThanOrEqual(Date.parse(workplace.locationConfirmedAt))
   await expect(ownerPage.getByLabel('Schedule name')).toBeVisible()
 
   // Reload and verify server resumes at Working hours
@@ -190,13 +236,147 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   await ownerPage.getByRole('button', { name: 'Add workplace' }).click()
   await ownerPage.getByLabel('Workplace name').fill('Kanengo Annex')
   await ownerPage.getByLabel('Street address').fill('Kanengo')
+  await ownerPage.getByText('Enter coordinates manually').click()
   await ownerPage.getByLabel('Latitude', { exact: true }).fill('-13.90000')
   await ownerPage.getByLabel('Longitude', { exact: true }).fill('33.79000')
+  await ownerPage.getByRole('button', { name: 'Review coordinates' }).click()
+  await ownerPage.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const manualCreated = ownerPage.waitForResponse(
+    (res) => res.url().endsWith('/workplaces') && res.request().method() === 'POST',
+  )
   await ownerPage.getByRole('button', { name: 'Create workplace and codes' }).click()
+  const manualResponse = await manualCreated
+  const manualBody = manualResponse.request().postDataJSON()
+  expect(manualBody).toMatchObject({
+    latitude: -13.9,
+    longitude: 33.79,
+    locationSource: 'MANUAL_MAP',
+  })
+  expect(manualBody).not.toHaveProperty('locationAccuracyMetres')
+  expect(manualBody).not.toHaveProperty('locationCapturedAt')
+  const manualWorkplace = await manualResponse.json()
+  expect(manualWorkplace).toMatchObject({
+    latitude: -13.9,
+    longitude: 33.79,
+    locationSource: 'MANUAL_MAP',
+    locationAccuracyMetres: null,
+    locationCapturedAt: null,
+  })
   await expect(ownerPage.getByRole('link', { name: 'Kanengo Annex' })).toBeVisible()
 
+  // Simulate a pre-Phase-35 row with null provenance, then verify that an
+  // ordinary address edit preserves it and a deliberate reconfirmation replaces it.
+  sql(`update workplaces set location_source=null, location_accuracy_metres=null,
+    location_captured_at=null, location_confirmed_at=null, location_confirmed_by=null
+    where id='${manualWorkplace.id}'`)
+  await ownerPage.reload()
+  await ownerPage.getByRole('link', { name: 'Kanengo Annex' }).click()
+  await expect(ownerPage.getByText(/^Location not reconfirmed\./).first()).toBeVisible()
+  await ownerPage.getByRole('button', { name: 'Edit workplace' }).click()
+  const legacyDialog = ownerPage.getByRole('dialog')
+  await expect(legacyDialog.getByText(/^Location not reconfirmed\./).first()).toBeVisible()
+  await legacyDialog.getByLabel('Street address').fill('Kanengo, Area 25')
+  const legacyUpdate = ownerPage.waitForResponse(
+    (res) => res.url().endsWith(`/workplaces/${manualWorkplace.id}`) && res.request().method() === 'PUT',
+  )
+  await legacyDialog.getByRole('button', { name: 'Save workplace' }).click()
+  const legacyResponse = await legacyUpdate
+  expect(legacyResponse.ok()).toBe(true)
+  const legacyUpdated = await legacyResponse.json()
+  expect(legacyUpdated).toMatchObject({
+    address: 'Kanengo, Area 25',
+    locationSource: null,
+    locationAccuracyMetres: null,
+    locationCapturedAt: null,
+    locationConfirmedAt: null,
+  })
+  await expect(legacyDialog).not.toBeVisible()
+
+  await ownerPage.getByRole('button', { name: 'Edit workplace' }).click()
+  const reconfirmDialog = ownerPage.getByRole('dialog')
+  await reconfirmDialog.getByRole('button', { name: 'Reconfirm existing location' }).click()
+  await reconfirmDialog.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const reconfirm = ownerPage.waitForResponse(
+    (res) => res.url().endsWith(`/workplaces/${manualWorkplace.id}`) && res.request().method() === 'PUT',
+  )
+  await reconfirmDialog.getByRole('button', { name: 'Save workplace' }).click()
+  const reconfirmed = await (await reconfirm).json()
+  expect(reconfirmed).toMatchObject({
+    locationSource: 'MANUAL_MAP',
+    locationAccuracyMetres: null,
+    locationCapturedAt: null,
+  })
+  expect(reconfirmed.locationConfirmedAt).toBeTruthy()
+  expect(sql(`select location_source from workplaces where id='${manualWorkplace.id}'`)).toBe(
+    'MANUAL_MAP',
+  )
+
+  // A boundary or coordinate change must be explicitly reconfirmed. A name-only
+  // change was already accepted above without touching the legacy provenance.
+  await ownerPage.getByRole('button', { name: 'Edit workplace' }).click()
+  const boundaryDialog = ownerPage.getByRole('dialog')
+  await boundaryDialog.getByLabel('Allowed radius (metres)').fill('75')
+  await boundaryDialog.getByRole('button', { name: 'Save workplace' }).click()
+  await expect(
+    boundaryDialog.getByText('Review and confirm the workplace location and boundary before saving.'),
+  ).toBeVisible()
+  await boundaryDialog.getByText('Enter coordinates manually').click()
+  await boundaryDialog.getByLabel('Latitude', { exact: true }).fill('-13.90001')
+  await boundaryDialog.getByLabel('Longitude', { exact: true }).fill('33.79001')
+  await boundaryDialog.getByRole('button', { name: 'Review coordinates' }).click()
+  await boundaryDialog.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const boundaryUpdate = ownerPage.waitForResponse(
+    (res) => res.url().endsWith(`/workplaces/${manualWorkplace.id}`) && res.request().method() === 'PUT',
+  )
+  await boundaryDialog.getByRole('button', { name: 'Save workplace' }).click()
+  const boundaryUpdated = await (await boundaryUpdate).json()
+  expect(boundaryUpdated).toMatchObject({
+    latitude: -13.90001,
+    longitude: 33.79001,
+    radiusMeters: 75,
+    locationSource: 'MANUAL_MAP',
+  })
+  expect(Date.parse(boundaryUpdated.locationConfirmedAt)).toBeGreaterThan(
+    Date.parse(reconfirmed.locationConfirmedAt),
+  )
+
+  // A failed reconfirmation must leave the server-saved pin visible rather than
+  // presenting the staged candidate as if it had replaced it.
+  await ownerPage.getByRole('button', { name: 'Edit workplace' }).click()
+  const failedDialog = ownerPage.getByRole('dialog')
+  await failedDialog.getByLabel('Allowed radius (metres)').fill('85')
+  await failedDialog.getByRole('button', { name: 'Review existing pin for a boundary change' }).click()
+  await failedDialog.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const workplacePut = `**/api/v1/organisations/${orgSlug}/workplaces/${manualWorkplace.id}`
+  await ownerPage.route(workplacePut, (route) =>
+    route.fulfill({
+      status: 500,
+      json: { success: false, error: { code: 'internal', message: 'Simulated failure' } },
+    }),
+  )
+  await failedDialog.getByRole('button', { name: 'Save workplace' }).click()
+  await expect(failedDialog.getByRole('alert')).toBeVisible()
+  await expect(failedDialog.getByText(/around -13\.90001, 33\.79001/)).toBeVisible()
+  await ownerPage.unroute(workplacePut)
+  await failedDialog.getByRole('button', { name: 'Review existing pin for a boundary change' }).click()
+  await failedDialog.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const retriedBoundary = ownerPage.waitForResponse(
+    (res) => res.url().endsWith(`/workplaces/${manualWorkplace.id}`) && res.request().method() === 'PUT',
+  )
+  await failedDialog.getByRole('button', { name: 'Save workplace' }).click()
+  expect(await (await retriedBoundary).json()).toMatchObject({ radiusMeters: 85 })
+
   // Open Main Gate detail and rotate PIN so we have a fresh verified 5-digit PIN
+  await ownerPage.goto(`/workspace/${orgSlug}/workplaces`)
   await ownerPage.getByRole('link', { name: 'Main Gate' }).click()
+  await ownerPage.route('**/styles/positron*', (route) => route.fulfill({
+    json: { version: 8, sources: {}, layers: [
+      { id: 'base', type: 'background', paint: { 'background-color': '#fff' } },
+    ] },
+  }))
+  await ownerPage.getByRole('button', { name: 'View map' }).click()
+  await expect(ownerPage.locator('.map canvas')).toBeVisible()
+  await ownerPage.getByRole('button', { name: 'Hide map' }).click()
   await ownerPage.getByText('Manage workplace PIN').click()
   // On reload/ordinary GET, PIN must NOT be fabricated
   await expect(ownerPage.getByText('Workplace PIN is hidden after creation')).toBeVisible()
@@ -250,9 +430,10 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   await empPage.goto('/employee/clock')
   await empPage.getByRole('button', { name: 'Enter PIN' }).click()
   await empPage.getByLabel('Workplace PIN').fill(workplacePin)
+  await empContext.setGeolocation({ latitude: 0, longitude: 0, accuracy: 10 })
   await empPage.getByRole('button', { name: 'Check in with PIN' }).click()
   await expect(empPage.getByRole('main').getByRole('alert')).toContainText(
-    'outside the workplace boundary',
+    'outside the permitted workplace boundary',
   )
 
   // Move inside geofence and scan the real QR poster via emulated camera
@@ -278,19 +459,112 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
     },
     { image: qrDataUrl! },
   )
-  await empContext.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 8 })
   await empPage.reload()
   await empPage.getByRole('button', { name: 'Open camera' }).click()
-  await expect(empPage.getByRole('heading', { name: 'Check-in recorded' })).toBeVisible()
+  const checkInRecorded = empPage.getByRole('heading', { name: 'Check-in recorded' })
+  // Keep the emulated fix fresh while the camera imports and decodes the poster.
+  await expect.poll(async () => {
+    await empContext.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 8 })
+    return checkInRecorded.isVisible()
+  }, { timeout: 20_000, intervals: [250] }).toBe(true)
 
   // Clock out with PIN inside boundary
   await empPage.getByRole('link', { name: 'Back to home' }).click()
   await empPage.getByRole('link', { name: 'Clock out', exact: true }).click()
   await empPage.getByRole('button', { name: 'Enter PIN' }).click()
   await empPage.getByLabel('Workplace PIN').fill(workplacePin)
+  await empContext.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 8 })
   await empPage.getByRole('button', { name: 'Check out with PIN' }).click()
   await expect(empPage.getByRole('heading', { name: 'Check-out recorded' })).toBeVisible()
   await expect(empPage.getByText('Gross elapsed hours:')).toBeVisible()
+
+  // Exercise the current receipt contract directly: fresh single fix, exact
+  // accuracy and device capture time, business rejections inside HTTP 201,
+  // receipt lookup by request id, and idempotent retry of an identical payload.
+  const attendanceHeaders = {
+    origin: FRONTEND_URL,
+    'x-nthawi-request': '1',
+    'x-nthawi-client': '36.1',
+  }
+  const freshLocation = (
+    overrides: Partial<{
+      latitude: number
+      longitude: number
+      accuracyMetres: number
+      capturedAt: string
+    }> = {},
+  ) => ({
+    latitude: -13.98312,
+    longitude: 33.77418,
+    accuracyMetres: 8,
+    capturedAt: new Date().toISOString(),
+    ...overrides,
+  })
+  const attempt = (location = freshLocation(), clientRequestId = randomUUID()) => ({
+    clientRequestId,
+    action: 'CHECK_IN',
+    credential: { method: 'PIN', workplaceId: workplace.id, pin: workplacePin },
+    location,
+  })
+  async function submitAttempt(body: ReturnType<typeof attempt>) {
+    const res = await empContext.request.post(
+      `/api/v1/organisations/${orgSlug}/attendance/attempts`,
+      { headers: attendanceHeaders, data: body },
+    )
+    expect(res.status()).toBe(201)
+    return (await res.json()) as {
+      success: boolean
+      attemptId: string
+      verificationStatus: string
+      error?: { code: string; detail?: string; canRetry: boolean; canRequestCorrection: boolean }
+    }
+  }
+
+  const overLimit = await submitAttempt(attempt(freshLocation({ accuracyMetres: 60 })))
+  expect(overLimit).toMatchObject({
+    success: false,
+    verificationStatus: 'REVIEW_REQUIRED',
+    error: { code: 'low_accuracy', detail: 'uncertainty_over_limit', canRetry: true },
+  })
+  const overlap = await submitAttempt(
+    attempt(freshLocation({ latitude: -13.98202, accuracyMetres: 50 })),
+  )
+  expect(overlap).toMatchObject({
+    success: false,
+    verificationStatus: 'REVIEW_REQUIRED',
+    error: { code: 'low_accuracy', detail: 'boundary_overlap', canRetry: true },
+  })
+  const outside = await submitAttempt(
+    attempt(freshLocation({ latitude: 0, longitude: 0, accuracyMetres: 10 })),
+  )
+  expect(outside).toMatchObject({
+    success: false,
+    verificationStatus: 'REJECTED',
+    error: { code: 'outside_boundary' },
+  })
+
+  const staleId = randomUUID()
+  const staleBody = attempt(
+    freshLocation({ capturedAt: new Date(Date.now() - 180_000).toISOString() }),
+    staleId,
+  )
+  const stale = await submitAttempt(staleBody)
+  expect(stale).toMatchObject({
+    success: false,
+    verificationStatus: 'REVIEW_REQUIRED',
+    error: { code: 'stale_location', canRetry: true },
+  })
+  const retried = await submitAttempt(staleBody)
+  expect(retried.attemptId).toBe(stale.attemptId)
+  const recovered = await empContext.request.get(
+    `/api/v1/organisations/${orgSlug}/attendance/attempts/by-request/${staleId}`,
+    { headers: attendanceHeaders },
+  )
+  expect(recovered.status()).toBe(200)
+  expect(await recovered.json()).toEqual(stale)
+  expect(
+    sql(`select count(*) from attendance_attempts where client_request_id='${staleId}'`),
+  ).toBe('1')
 
   // Submit a correction request from history
   await empPage.getByRole('link', { name: 'History and corrections →' }).click()
@@ -333,6 +607,33 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   expect(draftCheck).not.toContain('-13.98')
   await empPage.evaluate(() => localStorage.removeItem('nthawi.pending:test-offline'))
   await empContext.setOffline(false)
+
+  // A legacy placeholder is not usable for attendance; the receipt is a review
+  // outcome with canRetry=false, and the UI must direct the employee to an admin.
+  sql(`update workplaces set latitude=0, longitude=0, location_source=null,
+    location_accuracy_metres=null, location_captured_at=null,
+    location_confirmed_at=null, location_confirmed_by=null
+    where id='${workplace.id}'`)
+  const invalidConfiguration = await submitAttempt(attempt(freshLocation()))
+  expect(invalidConfiguration).toMatchObject({
+    success: false,
+    verificationStatus: 'REVIEW_REQUIRED',
+    error: {
+      code: 'invalid_workplace_configuration',
+      canRetry: false,
+      canRequestCorrection: true,
+    },
+  })
+  // Restore the row so the remaining supervisor/report journey sees a valid site.
+  const quoted = (value: string | null | undefined) => (value == null ? 'null' : `'${value}'`)
+  sql(`update workplaces set latitude=${workplace.latitude}, longitude=${workplace.longitude},
+    radius_metres=${workplace.radiusMeters}, max_accuracy_metres=${workplace.maxAccuracyMetres ?? 50},
+    location_source=${quoted(workplace.locationSource)},
+    location_accuracy_metres=${workplace.locationAccuracyMetres ?? 'null'},
+    location_captured_at=${quoted(workplace.locationCapturedAt)},
+    location_confirmed_at=${quoted(workplace.locationConfirmedAt)},
+    location_confirmed_by=${quoted(workplace.locationConfirmedBy)}
+    where id='${workplace.id}'`)
 
   /* ── 5. Supervisor invitation -> workplace scoping -> correction review ── */
   const supInvitePath = await waitForEmailLink(request, supervisorEmail, '/invitation')
@@ -380,6 +681,8 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
 
   await ownerPage.goto(`/workspace/${orgSlug}/settings`)
   await expect(ownerPage.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await expect(ownerPage.getByText('workplace.updated').first()).toBeVisible()
+  await ownerPage.getByRole('button', { name: 'Next' }).click()
   await expect(ownerPage.getByText('workplace.created').first()).toBeVisible()
 
   await ownerPage.goto(`/workspace/${orgSlug}/subscription`)
@@ -406,20 +709,19 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   await empPage.getByRole('button', { name: 'Sign in' }).click()
   await expect(empPage).toHaveURL(/\/employee\/home$/)
 
+  // The employee Profile tab contains only Sign out.
   await empPage.goto('/employee/profile')
-  await empPage.getByLabel('Phone (optional)').fill('+265999111222')
-  await empPage.getByRole('button', { name: 'Save changes' }).click()
+  const profile = empPage.locator('main#content')
+  await expect(profile.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await expect(profile.getByRole('button')).toHaveCount(1)
+  await expect(profile.getByText(/owner|supervisor|platform|switch dashboard/i)).toHaveCount(0)
 
-  await empPage.getByRole('button', { name: 'Deactivate account' }).click()
-  const deactDialog = empPage.getByRole('dialog')
-  await deactDialog.getByRole('checkbox').check()
-  await deactDialog.getByLabel('Current password').fill(newEmpPassword)
-  await deactDialog.getByRole('button', { name: 'Deactivate account' }).click()
+  await profile.getByRole('button', { name: 'Sign out' }).click()
   await expect(empPage).toHaveURL(/\/sign-in$/)
 
-  // Session revoked after deactivation
-  const postDeactMe = await empContext.request.get('/api/v1/auth/me')
-  expect(postDeactMe.status()).toBe(401)
+  // The server session is revoked by sign-out.
+  const postSignoutMe = await empContext.request.get('/api/v1/auth/me')
+  expect(postSignoutMe.status()).toBe(401)
 
   await ownerContext.close()
   await empContext.close()

@@ -1,7 +1,7 @@
 'use client'
 
 import type { CorrectionRequest, Employee } from '@/lib/domain/types'
-import { formatDateTime, formatTime } from '@/lib/time'
+import { formatDate, formatDateTime, formatTime } from '@/lib/time'
 import { invalidate, useCorrections, useEmployees, useOrganisation } from '@/lib/api/hooks'
 import { Empty, Form, Heading, human, Modal, Panel, Status, Wait, waiting } from './work-ui'
 import { useShell } from './shell'
@@ -27,7 +27,7 @@ export function CorrectionList({
         return (
           <details className="request" key={r.id}>
             <summary>
-              {requesterName} · {r.date} · {human(r.type)} <Status value={r.status} />
+              {requesterName && `${requesterName} · `}<time dateTime={r.date}>{formatDate(r.date, 'numeric')}</time> · {human(r.type)} <Status value={r.status} />
             </summary>
             <p>{r.reason}</p>
             {r.supportingInfo && <p>{r.supportingInfo}</p>}
@@ -72,7 +72,7 @@ export function CorrectionList({
                           name: 'note',
                           label: 'Review note',
                           type: 'textarea',
-                          optional: true,
+                          optional: r.type !== 'credential_exception',
                           maxLength: 2000,
                         },
                       ]}
@@ -82,6 +82,9 @@ export function CorrectionList({
                         }
                         if (v.note && v.note.length > 2000) {
                           return 'Review note must be 2000 characters or fewer.'
+                        }
+                        if (r.type === 'credential_exception' && v.note.trim().length < 5) {
+                          return 'Add a review note of at least five characters for this attendance exception.'
                         }
                       }}
                       submit={async (api, v) => {

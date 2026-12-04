@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import QRCode from 'qrcode'
 
 function json(status: number, body: unknown) {
   return {
@@ -8,6 +9,129 @@ function json(status: number, body: unknown) {
     body: JSON.stringify(body),
   }
 }
+
+test('waiting service worker offers a refresh and leaves offline correction drafts intact', async ({ page }) => {
+  await page.addInitScript(() => {
+    const controllerChangeListeners: (() => void)[] = []
+    const waiting = {
+      state: 'installed',
+      postMessage: (message: unknown) => {
+        sessionStorage.setItem('nthawi-update-message', JSON.stringify(message))
+        controllerChangeListeners.forEach((listener) => listener())
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    const registration = {
+      waiting,
+      installing: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      update: async () => undefined,
+    }
+    const mockServiceWorker = {
+      controller: {},
+      addEventListener: (type: string, listener: () => void) => {
+        if (type === 'controllerchange') controllerChangeListeners.push(listener)
+      },
+      removeEventListener: () => {},
+      register: async () => {
+        sessionStorage.setItem('nthawi-mock-sw-register', 'called')
+        return registration
+      },
+    }
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: mockServiceWorker,
+    })
+    try {
+      localStorage.setItem('nthawi.pending:test-update', JSON.stringify({
+        at: '2026-12-03T06:00:00.000Z', date: '2026-12-03', time: '08:00', action: 'check_in',
+      }))
+      localStorage.setItem('nthawi.receipt:org-1:emp-1:usr-1', 'request-1')
+    } catch {
+      // addInitScript may first execute on about:blank, before storage has an origin.
+    }
+  })
+  await page.route('**/api/v1/auth/me', (route) => route.fulfill(json(200, {
+    user: { id: 'usr-1', fullName: 'Test Employee', email: 'employee@test.mw', phone: null },
+    platformAdmin: false,
+    memberships: [],
+  })))
+  await page.goto('/sign-in')
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('nthawi-mock-sw-register'))).toBe('called')
+  await expect(page.getByRole('status').getByText('A new version of Nthawi is ready.')).toBeVisible()
+  const refresh = page.getByRole('button', { name: 'Resolve pending attendance first' })
+  await expect(refresh).toBeDisabled()
+  await page.evaluate(() => {
+    localStorage.removeItem('nthawi.receipt:org-1:emp-1:usr-1')
+    window.dispatchEvent(new Event('nthawi:receipt-change'))
+  })
+  const refreshReady = page.getByRole('button', { name: 'Refresh Nthawi' })
+  await expect(refreshReady).toBeEnabled()
+  const reload = page.waitForEvent('load')
+  await refreshReady.click()
+  await reload
+  expect(await page.evaluate(() => sessionStorage.getItem('nthawi-update-message')))
+    .toBe(JSON.stringify({ type: 'SKIP_WAITING' }))
+  expect(await page.evaluate(() => localStorage.getItem('nthawi.pending:test-update'))).toContain('check_in')
+})
+
+test('production service worker caches only public assets and API responses remain no-store', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/sign-in')
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker?.controller))).toBe(true)
+  const cached = await page.evaluate(async () => {
+    const names = await caches.keys()
+    const paths = (await Promise.all(names.map(async (name) =>
+      (await (await caches.open(name)).keys()).map((entry) => new URL(entry.url).pathname),
+    ))).flat()
+    return { names, paths }
+  })
+  expect(cached.names).toContain('nthawi-public-v5')
+  expect(cached.paths).toEqual(expect.arrayContaining([
+    '/offline.html', '/nthawi.svg', '/nthawi-192.png', '/nthawi-512.png',
+  ]))
+  expect(cached.paths.some((path) => path.startsWith('/api/v1/'))).toBe(false)
+
+  const apiResponse = await request.get('/api/v1/docs')
+  expect(apiResponse.status()).toBe(404)
+  expect(apiResponse.headers()['cache-control']).toContain('no-store')
+  const pageResponse = await request.get('/sign-in')
+  expect(pageResponse.headers()['permissions-policy']).toContain('camera=(self)')
+  expect(pageResponse.headers()['permissions-policy']).toContain('geolocation=(self)')
+})
+
+test('employee Profile has only Sign out and offline sign-out makes no server-revocation claim', async ({ page, context }) => {
+  let logoutCalls = 0
+  await page.route('**/api/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1', '')
+    if (path === '/auth/me') return route.fulfill(json(200, {
+      user: { id: 'usr-1', fullName: 'Thandi Phiri', email: 'thandi@test.mw', phone: null },
+      platformAdmin: false,
+      memberships: [{ organisationId: 'org-1', organisationSlug: 'chitsime', organisationName: 'Chitsime',
+        role: 'employee', employeeId: 'emp-1', workplaceIds: ['wp-1'] }],
+    }))
+    if (path === '/auth/logout') {
+      logoutCalls += 1
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill(json(200, []))
+  })
+  await page.goto('/employee/profile')
+  const content = page.locator('main#content')
+  await expect(content.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await expect(content.getByRole('button')).toHaveCount(1)
+  await expect(content.getByText(/owner|supervisor|platform|switch dashboard/i)).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker?.controller))).toBe(true)
+
+  await context.setOffline(true)
+  await content.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByText(/Signed out on this device\. Server sign-out could not be confirmed\./)).toBeVisible()
+  expect(logoutCalls).toBe(0)
+})
 
 test('session provider distinguishes confirmed 401 from 503 service unavailable', async ({
   page,
@@ -43,7 +167,74 @@ test('session provider distinguishes confirmed 401 from 503 service unavailable'
   await expect(page.getByRole('heading', { name: 'Sign in to continue' })).toBeVisible()
 })
 
-test('platform admin TOTP sign-in, payment review, health, and unavailable support desk', async ({
+test('ordinary sign-in keeps administrator MFA private and main-origin admin routes stay closed', async ({ page, request }) => {
+  await page.goto('/sign-in')
+  await expect(page.getByLabel('Email address')).toBeVisible()
+  await expect(page.getByLabel(/Authenticator code/)).toHaveCount(0)
+  expect((await request.get('/admin/sign-in')).status()).toBe(404)
+  expect((await request.get('/platform/dashboard')).status()).toBe(404)
+})
+
+test('unsupported employee device can request a credential exception through the backend contract', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'PublicKeyCredential', { configurable: true, value: undefined })
+  })
+  let correctionBody: Record<string, unknown> | null = null
+  await page.route('**/api/v1/**', async (route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.replace('/api/v1', '')
+    if (path === '/auth/me') return route.fulfill(json(200, {
+      user: { id: 'usr-1', fullName: 'Thandi Phiri', email: 'thandi@test.mw', phone: null },
+      platformAdmin: false,
+      memberships: [{ organisationId: 'org-1', organisationSlug: 'chitsime', organisationName: 'Chitsime',
+        role: 'employee', employeeId: 'emp-1', workplaceIds: ['wp-1'] }],
+    }))
+    if (path === '/organisations/chitsime/attendance/me/today') return route.fulfill(json(200, {
+      organisation: { id: 'org-1', slug: 'chitsime', name: 'Chitsime', timezone: 'Africa/Blantyre',
+        pinLength: 5, allowPinEntry: true, attendanceSecurity: 'required' },
+      employee: { id: 'emp-1', organisationId: 'org-1', membershipId: 'mem-1', employeeCode: 'E-1',
+        fullName: 'Thandi Phiri', email: 'thandi@test.mw', phone: null, position: 'Clerk', role: 'employee',
+        employmentStartDate: '2026-11-01', employmentEndDate: null, status: 'active', createdAt: '2026-11-01T08:00:00Z',
+        updatedAt: '2026-11-01T08:00:00Z', workplaceId: 'wp-1', scheduleId: 'sch-1', supervisedWorkplaceIds: [] },
+      workplace: { id: 'wp-1', organisationId: 'org-1', name: 'Area 3 Shop', address: 'Area 3', latitude: -13.98,
+        longitude: 33.77, radiusMeters: 100, maxAccuracyMetres: 50, timezone: 'Africa/Blantyre', policyVersion: 1,
+        status: 'active', createdAt: '2026-11-01T08:00:00Z', updatedAt: '2026-11-01T08:00:00Z', geofenceEnabled: true,
+        credentials: null },
+      schedule: { id: 'sch-1', organisationId: 'org-1', name: 'Day', days: [0, 1, 2, 3, 4, 5, 6],
+        startTime: '08:00', endTime: '17:00', graceMinutes: 10, breakMinutes: 60, flexible: false, version: 1,
+        status: 'ACTIVE', createdAt: '2026-11-01T08:00:00Z' },
+    }))
+    if (path === '/organisations/chitsime/attendance/me/history' || path === '/organisations/chitsime/corrections/me') {
+      return route.fulfill(json(200, []))
+    }
+    if (path === '/organisations/chitsime/attendance/security/me') return route.fulfill(json(200, []))
+    if (path === '/organisations/chitsime/corrections' && req.method() === 'POST') {
+      correctionBody = req.postDataJSON() as Record<string, unknown>
+      return route.fulfill(json(201, {
+        id: 'cor-1', organisationId: 'org-1', employeeId: 'emp-1', workplaceId: 'wp-1', plannedShiftId: 'shift-1',
+        attendanceSessionId: null, priorVersion: 0, originalCheckInAt: null, originalCheckOutAt: null,
+        requestedBy: 'usr-1', type: 'credential_exception', proposedCheckInAt: '2026-12-04T05:12:00Z',
+        proposedCheckOutAt: null, reason: correctionBody.reason, status: 'pending', reviewedBy: null,
+        reviewComment: null, reviewedAt: null, createdAt: '2026-12-04T05:13:00Z', date: correctionBody.date,
+        submittedAt: '2026-12-04T05:13:00Z', proposedCheckIn: '08:12', history: [],
+      }))
+    }
+    return route.fulfill(json(200, []))
+  })
+
+  await page.goto('/employee/clock')
+  await expect(page.getByText('This browser cannot use WebAuthn. Use a supported device or request an exception.')).toBeVisible()
+  await page.getByRole('link', { name: 'Request an attendance exception →' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: 'Request attendance exception' })).toBeVisible()
+  await dialog.getByLabel('Attempted check-in time, if applicable').fill('08:12')
+  await dialog.getByLabel('Reason').fill('My device cannot complete the required personal verification.')
+  await dialog.getByRole('button', { name: 'Submit for review' }).click()
+  await expect.poll(() => correctionBody).not.toBeNull()
+  expect(correctionBody).toMatchObject({ type: 'credential_exception', proposedCheckIn: '08:12' })
+})
+
+test.skip('obsolete main-origin platform sign-in flow; dedicated admin app is covered separately', async ({
   page,
 }) => {
   let loginPayload: Record<string, unknown> | null = null
@@ -201,15 +392,55 @@ test('platform admin TOTP sign-in, payment review, health, and unavailable suppo
   ).toBeVisible()
 })
 
-test('attendance receipt recovery after timeout, REVIEW_REQUIRED UI, and stored export flow', async ({
+test('QR receipt recovery preserves a delayed GPS timestamp, REVIEW_REQUIRED UI, and stored export flow', async ({
   page,
   context,
 }) => {
   await context.grantPermissions(['geolocation'])
-  await context.setGeolocation({ latitude: -13.98, longitude: 33.77, accuracy: 20 })
 
+  const qrToken = 'T'.repeat(43)
+  const qrImage = await QRCode.toDataURL(qrToken)
   let seenRequestId = ''
   let attemptsCalls = 0
+  // The camera scans this deterministic QR image; no physical camera or GPS
+  // accuracy measurement is involved in this browser test.
+  await page.addInitScript(({ qrImage }) => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      value: async () => {
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 480
+        const frame = new Image()
+        frame.src = qrImage
+        await frame.decode()
+        const stream = canvas.captureStream(5)
+        const paint = () => canvas.getContext('2d')!.drawImage(frame, 0, 0, 480, 480)
+        paint()
+        const timer = setInterval(() => {
+          if (stream.active) paint()
+          else clearInterval(timer)
+        }, 150)
+        return stream
+      },
+    })
+    let timers: number[] = []
+    Object.defineProperty(navigator, 'geolocation', { value: {
+      watchPosition(success: PositionCallback) {
+        const started = performance.now()
+        function emit(accuracy: number, age: number) {
+          const timestamp = Date.now() - age
+          const coords = { latitude: -13.98, longitude: 33.77, accuracy }
+          if (accuracy < 20) {
+            document.body.dataset.readingTime = new Date(timestamp).toISOString()
+            document.body.dataset.acquisitionMs = String(Math.round(performance.now() - started))
+          }
+          success({ timestamp, coords } as GeolocationPosition)
+        }
+        timers = [window.setTimeout(() => emit(212, 1_000), 5), window.setTimeout(() => emit(7.75, 4_500), 5_000)]
+        return 1
+      },
+      clearWatch() { timers.forEach(clearTimeout) },
+    } })
+  }, { qrImage })
 
   await page.route('**/api/v1/**', async (route) => {
     const req = route.request()
@@ -309,8 +540,13 @@ test('attendance receipt recovery after timeout, REVIEW_REQUIRED UI, and stored 
 
     if (path === '/organisations/chitsime/attendance/attempts' && req.method() === 'POST') {
       attemptsCalls += 1
-      const body = req.postDataJSON() as { clientRequestId: string }
+      const body = req.postDataJSON()
       seenRequestId = body.clientRequestId
+      expect(body.credential).toEqual({ method: 'QR', token: qrToken })
+      expect(body.location).toEqual({ latitude: -13.98, longitude: 33.77, accuracyMetres: 7.75,
+        capturedAt: await page.locator('body').getAttribute('data-reading-time') })
+      const acquisitionMs = Number(await page.locator('body').getAttribute('data-acquisition-ms'))
+      expect(acquisitionMs).toBeGreaterThanOrEqual(4_900)
       return route.abort('failed')
     }
 
@@ -411,20 +647,478 @@ test('attendance receipt recovery after timeout, REVIEW_REQUIRED UI, and stored 
   })
 
   await page.goto('/employee/clock')
-  await page.getByRole('button', { name: 'Enter PIN' }).click()
-  await page.getByLabel('Workplace PIN').fill('12345')
-  await page.getByRole('button', { name: 'Check in with PIN' }).click()
+  await page.getByRole('button', { name: 'Open camera' }).click()
 
   await expect(page.getByRole('main').getByRole('alert')).toContainText('Review required')
   expect(attemptsCalls).toBe(1)
   await expect(page.getByRole('link', { name: 'Request a correction →' })).toBeVisible()
 
   await page.goto('/workspace/chitsime/reports')
-  await expect(page.getByText('Unavailable').first()).toBeVisible()
+  await expect(page.locator('main')).not.toContainText('Unavailable')
   await page.getByRole('button', { name: 'Create stored export' }).click()
   await expect(page.getByText('exp-123')).toBeVisible()
   await page.getByRole('button', { name: 'Get 60s download link' }).click()
   await expect(
     page.getByRole('link', { name: /Download stored CSV \(expires in 60 seconds\)/ }),
   ).toHaveAttribute('href', 'https://storage.example.test/exp-123.csv')
+})
+
+test('failed workplace confirmation preserves saved coordinates and triggers update check', async ({ page }) => {
+  let rejectUpdate = true
+  let radiusMeters = 80
+  let locationConfirmedAt = '2026-12-01T08:00:00Z'
+
+  await page.addInitScript(() => {
+    const registration = {
+      waiting: null as null | { state: string; postMessage: () => void },
+      installing: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      update: async () => {
+        const count = Number(sessionStorage.getItem('nthawi-sw-update-calls') || '0') + 1
+        sessionStorage.setItem('nthawi-sw-update-calls', String(count))
+        return undefined
+      },
+    }
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        register: async () => registration,
+      },
+    })
+  })
+
+  await page.route('**/api/v1/**', async (route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.replace('/api/v1', '')
+
+    if (path === '/auth/me') {
+      return route.fulfill(
+        json(200, {
+          user: { id: 'usr-1', fullName: 'Linda Chirwa', email: 'linda@test.mw', phone: null },
+          platformAdmin: false,
+          memberships: [
+            {
+              organisationId: 'org-1',
+              organisationSlug: 'chitsime',
+              organisationName: 'Chitsime',
+              role: 'owner',
+              employeeId: null,
+              workplaceIds: ['wp-1'],
+            },
+          ],
+        }),
+      )
+    }
+
+    if (path === '/organisations/chitsime' || path === '/organisations/chitsime/organisation') {
+      return route.fulfill(
+        json(200, {
+          id: 'org-1',
+          name: 'Chitsime',
+          slug: 'chitsime',
+          businessType: null,
+          contactEmail: 'owner@test.mw',
+          contactPhone: null,
+          timezone: 'Africa/Blantyre',
+          currency: 'MWK',
+          logoKey: null,
+          status: 'ACTIVE',
+          onboardingCompletedAt: '2026-11-01T08:00:00Z',
+          createdAt: '2026-11-01T08:00:00Z',
+          updatedAt: '2026-11-01T08:00:00Z',
+          country: 'Malawi',
+          onboardingStep: 'done',
+          settings: {
+            pinLength: 5,
+            allowPinEntry: true,
+            minGpsAccuracyMeters: 50,
+            notifyLateArrivals: true,
+            notifyMissedCheckouts: true,
+            notifyCorrectionRequests: true,
+            dailySummaryEmail: false,
+          },
+          industry: null,
+        }),
+      )
+    }
+
+    if (path === '/organisations/chitsime/workplaces') {
+      return route.fulfill(
+        json(200, [
+          {
+            id: 'wp-1',
+            organisationId: 'org-1',
+            name: 'Area 3 Shop',
+            address: 'Area 3, Lilongwe',
+            latitude: -13.98312,
+            longitude: 33.77418,
+            radiusMeters,
+            maxAccuracyMetres: 50,
+            locationSource: 'MANUAL_MAP',
+            locationAccuracyMetres: null,
+            locationCapturedAt: null,
+            locationConfirmedAt,
+            locationConfirmedBy: 'usr-1',
+            timezone: 'Africa/Blantyre',
+            policyVersion: 1,
+            status: 'active',
+            createdAt: '2026-11-01T08:00:00Z',
+            updatedAt: '2026-12-01T08:00:00Z',
+            geofenceEnabled: true,
+            credentials: null,
+          },
+        ]),
+      )
+    }
+
+    if (path === '/organisations/chitsime/workplaces/wp-1' && req.method() === 'PUT') {
+      if (rejectUpdate) {
+        return route.fulfill(
+          json(400, {
+            success: false,
+            error: { code: 'INVALID_INPUT', message: 'Check the supplied information.' },
+            message: 'Check the supplied information.',
+          }),
+        )
+      }
+      const body = req.postDataJSON() as { radiusMeters: number; latitude: number; longitude: number; locationSource?: string }
+      expect(body.locationSource).toBe('MANUAL_MAP')
+      radiusMeters = body.radiusMeters
+      locationConfirmedAt = '2026-12-03T12:00:00Z'
+      return route.fulfill(
+        json(200, {
+          id: 'wp-1',
+          organisationId: 'org-1',
+          name: 'Area 3 Shop',
+          address: 'Area 3, Lilongwe',
+          latitude: body.latitude,
+          longitude: body.longitude,
+          radiusMeters,
+          maxAccuracyMetres: 50,
+          locationSource: 'MANUAL_MAP',
+          locationAccuracyMetres: null,
+          locationCapturedAt: null,
+          locationConfirmedAt,
+          locationConfirmedBy: 'usr-1',
+          timezone: 'Africa/Blantyre',
+          policyVersion: 2,
+          status: 'active',
+          createdAt: '2026-11-01T08:00:00Z',
+          updatedAt: locationConfirmedAt,
+          geofenceEnabled: true,
+          credentials: null,
+        }),
+      )
+    }
+
+    return route.fulfill(json(200, []))
+  })
+
+  await page.goto('/workspace/chitsime/workplaces/wp-1')
+  await page.getByRole('button', { name: 'Edit workplace' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Allowed radius (metres)').fill('120')
+  await dialog.getByText('Enter coordinates manually').click()
+  await dialog.getByLabel('Latitude', { exact: true }).fill('-13.99001')
+  await dialog.getByLabel('Longitude', { exact: true }).fill('33.72222')
+  await dialog.getByRole('button', { name: 'Review coordinates' }).click()
+  await dialog.getByRole('button', { name: 'Confirm workplace location' }).click()
+  const updatesBeforeFail = await page.evaluate(() => Number(sessionStorage.getItem('nthawi-sw-update-calls') || '0'))
+  await dialog.getByRole('button', { name: 'Save workplace' }).click()
+
+  await expect(dialog.getByRole('alert')).toContainText('Check the supplied information')
+  await expect(dialog.getByText(/Confirmed pin · 80 m boundary around -13\.98312, 33\.77418/)).toBeVisible()
+  await expect(dialog.getByText('Candidate location')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Review existing pin for a boundary change' })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => Number(sessionStorage.getItem('nthawi-sw-update-calls') || '0')))
+    .toBeGreaterThan(updatesBeforeFail)
+
+  rejectUpdate = false
+  await dialog.getByRole('button', { name: 'Review existing pin for a boundary change' }).click()
+  await dialog.getByRole('button', { name: 'Confirm workplace location' }).click()
+  await dialog.getByRole('button', { name: 'Save workplace' }).click()
+  await expect(dialog).not.toBeVisible()
+  await expect(page.getByText(/Confirmed pin · 120 m boundary around -13\.98312, 33\.77418/)).toBeVisible()
+})
+
+test('slow mobile QR decode with delayed GPS and reacquisition after stale_location preserves timestamps and uses a new request ID', async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await context.grantPermissions(['geolocation'])
+
+  const qrToken = 'Q'.repeat(43)
+  const qrImage = await QRCode.toDataURL(qrToken)
+  const requestIds: string[] = []
+  const assertionRequests: { action: string; clientRequestId: string }[] = []
+  let attemptCount = 0
+
+  await page.addInitScript(({ qrImage }) => {
+    class FakeAssertionResponse {
+      clientDataJSON = new Uint8Array([4]).buffer
+      authenticatorData = new Uint8Array([5, 6]).buffer
+      signature = new Uint8Array([7, 8, 9]).buffer
+      userHandle = null
+    }
+    class FakePublicKeyCredential {
+      rawId = new Uint8Array([1, 2, 3]).buffer
+      response = new FakeAssertionResponse()
+    }
+    Object.defineProperty(window, 'PublicKeyCredential', { configurable: true, value: FakePublicKeyCredential })
+    Object.defineProperty(window, 'AuthenticatorAssertionResponse', { configurable: true, value: FakeAssertionResponse })
+    Object.defineProperty(navigator, 'credentials', { configurable: true, value: {
+      get: async () => {
+        sessionStorage.setItem('nthawi-webauthn-complete', '1')
+        return new FakePublicKeyCredential()
+      },
+    } })
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      value: async () => {
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 480
+        const frame = new Image()
+        frame.src = qrImage
+        await frame.decode()
+        const stream = canvas.captureStream(5)
+        let draws = 0
+        const ctx = canvas.getContext('2d')!
+        const paint = () => {
+          draws += 1
+          if (draws < 4) {
+            ctx.fillStyle = '#fff'
+            ctx.fillRect(0, 0, 480, 480)
+          } else {
+            ctx.drawImage(frame, 0, 0, 480, 480)
+          }
+        }
+        paint()
+        const timer = setInterval(() => {
+          if (stream.active) paint()
+          else clearInterval(timer)
+        }, 250)
+        return stream
+      },
+    })
+    let watchCalls = 0
+    let timers: number[] = []
+    Object.defineProperty(navigator, 'geolocation', {
+      value: {
+        watchPosition(success: PositionCallback) {
+          if (sessionStorage.getItem('nthawi-webauthn-complete') !== '1') {
+            throw new Error('Location acquisition must follow personal verification.')
+          }
+          watchCalls += 1
+          const callIndex = watchCalls
+          const age = callIndex === 1 ? 12_000 : 0
+          const accuracy = callIndex === 1 ? 9.5 : 6.25
+          const delay = callIndex === 1 ? 1_200 : 200
+          timers.push(
+            window.setTimeout(() => {
+              const timestamp = Date.now() - age
+              document.body.dataset[`readingTime${callIndex}`] = new Date(timestamp).toISOString()
+              success({ coords: { latitude: -13.98, longitude: 33.77, accuracy }, timestamp } as GeolocationPosition)
+            }, delay),
+          )
+          return callIndex
+        },
+        clearWatch() {
+          timers.forEach(clearTimeout)
+          timers = []
+        },
+      },
+    })
+  }, { qrImage })
+
+  await page.route('**/api/v1/**', async (route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.replace('/api/v1', '')
+
+    if (path === '/auth/me') {
+      return route.fulfill(
+        json(200, {
+          user: { id: 'usr-1', fullName: 'Thandi Phiri', email: 'thandi@test.mw', phone: null },
+          platformAdmin: false,
+          memberships: [
+            {
+              organisationId: 'org-1',
+              organisationSlug: 'chitsime',
+              organisationName: 'Chitsime',
+              role: 'employee',
+              employeeId: 'emp-1',
+              workplaceIds: ['wp-1'],
+            },
+          ],
+        }),
+      )
+    }
+
+    if (path === '/organisations/chitsime/attendance/me/today') {
+      return route.fulfill(
+        json(200, {
+          organisation: {
+            id: 'org-1',
+            slug: 'chitsime',
+            name: 'Chitsime',
+            timezone: 'Africa/Blantyre',
+            pinLength: 5,
+            allowPinEntry: true,
+            attendanceSecurity: 'required',
+          },
+          employee: {
+            id: 'emp-1',
+            organisationId: 'org-1',
+            membershipId: 'mem-1',
+            employeeCode: 'E-1',
+            fullName: 'Thandi Phiri',
+            email: 'thandi@test.mw',
+            phone: null,
+            position: 'Clerk',
+            role: 'employee',
+            employmentStartDate: '2026-11-01',
+            employmentEndDate: null,
+            status: 'active',
+            createdAt: '2026-11-01T08:00:00Z',
+            updatedAt: '2026-11-01T08:00:00Z',
+            workplaceId: 'wp-1',
+            scheduleId: 'sch-1',
+            supervisedWorkplaceIds: [],
+          },
+          workplace: {
+            id: 'wp-1',
+            organisationId: 'org-1',
+            name: 'Area 3 Shop',
+            address: 'Area 3',
+            latitude: -13.98,
+            longitude: 33.77,
+            radiusMeters: 100,
+            maxAccuracyMetres: 50,
+            timezone: 'Africa/Blantyre',
+            policyVersion: 1,
+            status: 'active',
+            createdAt: '2026-11-01T08:00:00Z',
+            updatedAt: '2026-11-01T08:00:00Z',
+            geofenceEnabled: true,
+            credentials: null,
+          },
+          schedule: {
+            id: 'sch-1',
+            organisationId: 'org-1',
+            name: 'Day',
+            days: [0, 1, 2, 3, 4, 5, 6],
+            startTime: '08:00',
+            endTime: '17:00',
+            graceMinutes: 10,
+            breakMinutes: 60,
+            flexible: false,
+            version: 1,
+            status: 'ACTIVE',
+            createdAt: '2026-11-01T08:00:00Z',
+          },
+        }),
+      )
+    }
+
+    if (path === '/organisations/chitsime/attendance/attempts' && req.method() === 'POST') {
+      attemptCount += 1
+      const body = req.postDataJSON() as {
+        clientRequestId: string
+        assertion: { id: string; clientDataJSON: string; authenticatorData: string; signature: string }
+        credential: Record<string, unknown>
+        location: { latitude: number; longitude: number; accuracyMetres: number; capturedAt: string }
+      }
+      requestIds.push(body.clientRequestId)
+      expect(body.assertion).toEqual({
+        id: 'AQID', clientDataJSON: 'BA', authenticatorData: 'BQY', signature: 'BwgJ',
+      })
+      if (attemptCount === 1) {
+        expect(body.credential).toEqual({ method: 'QR', token: qrToken })
+        expect(body.location).toEqual({
+          latitude: -13.98,
+          longitude: 33.77,
+          accuracyMetres: 9.5,
+          capturedAt: await page.locator('body').getAttribute('data-reading-time1'),
+        })
+        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        return route.fulfill(
+          json(201, {
+            success: false,
+            attemptId: 'att-1',
+            verificationStatus: 'REVIEW_REQUIRED',
+            error: { code: 'stale_location', canRetry: true, canRequestCorrection: true },
+          }),
+        )
+      }
+      expect(body.credential).toEqual({ method: 'PIN', workplaceId: 'wp-1', pin: '48213' })
+      expect(body.location).toEqual({
+        latitude: -13.98,
+        longitude: 33.77,
+        accuracyMetres: 6.25,
+        capturedAt: await page.locator('body').getAttribute('data-reading-time2'),
+      })
+      return route.fulfill(
+        json(201, {
+          success: true,
+          data: {
+            attemptId: 'att-2',
+            attendanceId: 'rec-2',
+            action: 'CHECK_IN',
+            verificationStatus: 'ACCEPTED',
+            method: 'PIN',
+            distanceMetres: 0,
+            workplace: { name: 'Area 3 Shop' },
+            timezone: 'Africa/Blantyre',
+            attendanceStatus: 'ON_TIME',
+            record: {
+              id: 'rec-2',
+              organisationId: 'org-1',
+              employeeId: 'emp-1',
+              workplaceId: 'wp-1',
+              date: '2026-12-03',
+              scheduledStart: '08:00',
+              scheduledEnd: '17:00',
+              graceMinutes: 10,
+              breakMinutes: 60,
+              timezone: 'Africa/Blantyre',
+              scheduledStartAt: '2026-12-03T06:00:00Z',
+              scheduledEndAt: '2026-12-03T15:00:00Z',
+              attendanceStatus: 'on_time',
+              arrivalStatus: 'ON_TIME',
+              sessionStatus: 'OPEN',
+              grossDurationSeconds: null,
+              checkIn: { at: '2026-12-03T06:01:00Z', method: 'pin', verification: 'verified' },
+              checkOut: null,
+            },
+          },
+        }),
+      )
+    }
+
+    if (path === '/organisations/chitsime/attendance/security/assertion/options' && req.method() === 'POST') {
+      const body = req.postDataJSON() as { action: string; clientRequestId: string }
+      assertionRequests.push(body)
+      return route.fulfill(json(201, {
+        challenge: 'AQID', rpId: 'localhost', timeout: 60_000, userVerification: 'required',
+        allowCredentials: [{ type: 'public-key', id: 'AQID' }],
+      }))
+    }
+
+    return route.fulfill(json(200, []))
+  })
+
+  await page.goto('/employee/clock')
+  await page.getByRole('button', { name: 'Open camera' }).click()
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Acquire a fresh location')
+
+  await page.getByRole('button', { name: 'Enter PIN' }).click()
+  await page.getByLabel('Workplace PIN').fill('48213')
+  await page.getByRole('button', { name: 'Check in with PIN' }).click()
+  await expect(page.getByRole('heading', { name: 'Check-in recorded' })).toBeVisible()
+  expect(requestIds).toHaveLength(2)
+  expect(requestIds[1]).not.toBe(requestIds[0])
+  expect(assertionRequests).toEqual(requestIds.map((clientRequestId) => ({ action: 'CHECK_IN', clientRequestId })))
 })

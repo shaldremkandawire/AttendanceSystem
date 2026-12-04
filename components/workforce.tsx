@@ -327,7 +327,8 @@ function WorkforceWithAttendance({
               DATA_SOURCE === 'api' ? 'Gross elapsed hours · 30 days' : 'Completed hours · 30 days',
               formatDuration(
                 DATA_SOURCE === 'api'
-                  ? history.reduce((sum, item) => sum + (item.workedMinutes ?? 0), 0)
+                  ? history.reduce<number | null>((sum, item) =>
+                      item.workedMinutes === null ? sum : (sum ?? 0) + item.workedMinutes, null)
                   : s.workedMinutes,
               ),
             ],
@@ -364,7 +365,7 @@ function WorkforceWithAttendance({
           )}
         </Heading>
         <Panel title="Location and boundary">
-          <Boundary point={w} />
+          <Boundary point={w} confirmed={Boolean(w.locationSource)} />
         </Panel>
         <Poster key={w.credentials?.qrToken} workplace={w} />
         <Panel title="Assigned employees">

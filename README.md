@@ -28,7 +28,7 @@ The landing page includes a self-hosted, 32-second product advert with English c
 | `NEXT_PUBLIC_NTHAWI_API_BASE_URL=http://localhost:3001/api/v1` | Optional direct local development; set backend `APP_ORIGIN` to the frontend origin. Prefer the same-origin proxy outside local development. |
 | `NEXT_PUBLIC_NTHAWI_DATA_MODE=disabled` | Disables both the live domain adapter and sample fixtures. |
 
-Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC_MAP_STYLE_URL`. Set a commercially licensed MapLibre style URL for production maps. Without it, workplace coordinates and radius remain available. Camera, location and service worker require HTTPS or localhost.
+Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC_MAP_STYLE_URL`. Set a commercially licensed MapLibre style URL for production maps. To offer satellite imagery, supply a licensed `NEXT_PUBLIC_SATELLITE_STYLE_URL` at build time. Without a provider, coordinate entry and map share links remain available. Camera, location and service worker require HTTPS or localhost.
 
 ## Deliverables
 
@@ -41,12 +41,14 @@ Optional: `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC
 | 7. Employee PWA | `/employee/home`, `/employee/clock`, `/employee/history`, `/employee/schedule`, `/employee/profile`; manifest, icons, public-only offline fallback |
 | 8. Platform operator | `/platform/dashboard`, `/platform/organisations`, `/platform/subscriptions`, `/platform/support`, `/platform/settings` |
 | 9. Accounts and setup | `/sign-in`, `/register`, `/forgot-password`, `/reset-password?token=…`, `/activate?token=…`, `/invitation?token=…`, and `/workspace/[slug]/onboarding` |
-| 10. Attendance verification | Camera scan, numeric PIN, one-shot geolocation, response/error handling, offline review drafts, correction history |
+| 10. Attendance verification | Camera scan, numeric PIN, bounded high-accuracy location acquisition, server receipts, offline review drafts and correction history |
 | 11. Reports and subscriptions | Period, employee and workplace summaries, filtered CSVs, configurable MK pricing, manual payment submission and operator confirmation |
 | 12. Marketing | `/` and `/pricing`: product figure, verification, audience, process, packages, FAQ and support |
 | 13. Reusable components | `components/work-ui.tsx`, `components/ui/`, `components/workforce-forms.tsx`, `components/attendance-data.tsx`, `components/corrections.tsx` |
 | 14. Backend integration | [Phase 22.1 assessment and module gaps](docs/api-v1-integration-assessment.md), [authoritative v1 contract](docs/contracts/v1/api-contract.md), `lib/api/http.ts` |
 | 15. Testing and handoff | [QA guide](docs/testing.md), `tests/workflows.spec.ts`, Playwright, lint, typecheck and production build |
+
+The dedicated Super Admin application runs as a separate process at `admin.nthawi.tech`; see [admin subdomain setup](docs/admin-subdomain.md). Ordinary sign-in has no authenticator field and no administrative links.
 
 No authentication server, database, email sender, payment processor or production tenant is provisioned by this frontend.
 # AttendanceSystem

@@ -93,6 +93,19 @@ Onboarding steps are `organisation`, `workplace`, `hours`, `employees`, `qr`, an
 
 Only owners receive QR tokens in ordinary workplace reads. The five-digit PIN is returned when credentials are issued or rotated and omitted from ordinary reads. Treat both values as credentials; never log them or place them in analytics. Employees and supervisors cannot retrieve workplace credentials.
 
+**Location confirmation.** `POST /organisations/{org}/workplaces` and `PUT /organisations/{org}/workplaces/{id}` are the owner confirmation operations. `locationSource` is now required on creation and when changing coordinates, `radiusMeters` (integer 1–1000) or `maxAccuracyMetres` (integer 1–500). The two limits default to 50 on creation; omitted limits on update retain their saved values. Coordinates must be finite JSON numbers in degrees (latitude −90…90, longitude −180…180). `(0, 0)` is reserved as an unset workplace and cannot be confirmed; either axis alone may be zero.
+
+| `locationSource` | Other confirmation inputs |
+|---|---|
+| `MANUAL_MAP` | Owner explicitly selected the point. Omit `locationCapturedAt`; omit `locationAccuracyMetres` or send `null`. No GPS accuracy is inferred. |
+| `DEVICE_GEOLOCATION` | Send `locationAccuracyMetres` (finite, 0 through the effective `maxAccuracyMetres`) and `locationCapturedAt` (the device reading’s zoned timestamp). The reading must be at most 120 s old and at most 30 s ahead when confirmed. |
+
+Supplying the source on a `PUT` reconfirms the location. On an ordinary settings edit, send the existing coordinates and omit all confirmation inputs. Workplace reads return the source, nullable capture time and accuracy, server-set `locationConfirmedAt` and owner-visible `locationConfirmedBy` (confirming user UUID; null for other members). Employee clock-in context returns the coordinates and boundary; the confirming user remains owner-only. Do not send the last two fields in a request. Invalid input returns `400 INVALID_INPUT`; a failed change leaves the previous location in force. `workplace.location_confirmed` audit entries identify the organisation, actor, workplace and time without storing coordinates or credentials.
+
+**Migration:** apply `202612020002_workplace_location_confirmation` with the existing migration login before running the new API. Coordinate the writer/client cutover: old writers do not maintain the new confirmation metadata. Existing rows have null metadata; the migration neither infers a source/administrator nor rewrites attendance. Existing non-placeholder locations remain usable. A legacy `(0, 0)` must be replaced and confirmed before it can verify attendance. Receipts, original policy versions, measured distances and attendance events remain historical snapshots.
+
+**Backward compatibility and rollout:** older workplace clients that omit `locationSource` when creating a workplace or changing coordinates, radius or `maxAccuracyMetres` receive `400 INVALID_INPUT`. The server never guesses a source. A settings-only `PUT` remains valid when it sends the existing coordinates and unchanged limits without confirmation fields. The previous valid attendance-attempt body remains accepted; its original zoned `capturedAt` is checked against server receipt time. Apply the additive migrations, then roll out the backend and updated workplace writers in the same release window. Older clients can continue reading and submitting unchanged attendance payloads, but gate owner workplace writes on the updated client version so failed writes are not surprising.
+
 ### Attendance, attempts and corrections
 
 | Method and path | Access | Success |
@@ -115,6 +128,20 @@ Only owners receive QR tokens in ordinary workplace reads. The five-digit PIN is
 Clock attempt HTTP status and business outcome are separate. A processed attempt returns HTTP `201`, including a rejection. Accepted receipts have the literal `success: true` and `data`; rejected or review-required receipts have the literal `success: false`, `verificationStatus`, and an attempt `error` object. These literal boolean values form a discriminated union in the generated TypeScript types. A business rejection is not an attendance event and must not be shown as a successful clock-in/out. Use `clientRequestId` to retrieve the same receipt after an ambiguous timeout; reusing that ID with a different payload returns HTTP `409`.
 
 The server validates the active employee, credential, assignment, action order, shift eligibility, GPS freshness, accuracy and geofence using server time and current workplace policy. Device location is evidence and is not proof against spoofing. The server may return `REVIEW_REQUIRED`; the client must follow the receipt’s status and error code.
+
+Both QR and PIN use PostGIS `ST_Distance` on WGS84 geography points. For a structurally valid attempt with eligible employee, workplace, credential and shift, `D` is distance, `A` is reported uncertainty, `R` is configured radius and `M` is the maximum uncertainty (all metres). Evaluate in this order:
+
+| Evidence or policy | Result | `error.code` | New optional `error.detail` |
+|---|---|---|---|
+| Missing/malformed `location`, coordinate, accuracy or timestamp | HTTP 400; no receipt | `INVALID_INPUT` | — |
+| Invalid site boundary (e.g. legacy placeholder), or an assigned active site without an active credential | `REVIEW_REQUIRED` | `invalid_workplace_configuration` | — |
+| Reading older than 120 s or more than 30 s in the future | `REVIEW_REQUIRED` | `stale_location` | — |
+| A > M | `REVIEW_REQUIRED` | `low_accuracy` | `uncertainty_over_limit` |
+| D + A ≤ R | Boundary satisfied; remaining attendance checks still apply | — | — |
+| D − A > R | `REJECTED` | `outside_boundary` | — |
+| Otherwise (including D − A = R when A > 0) | `REVIEW_REQUIRED` | `low_accuracy` | `boundary_overlap` |
+
+The two `low_accuracy` cases keep their existing code and are distinguished only by `error.detail`: `uncertainty_over_limit` for A > M and `boundary_overlap` when A is within M but the uncertainty circle crosses R. Older receipts may omit `detail`. `invalid_workplace_configuration` has `canRetry: false`; an owner must investigate the site before a new reading will help. An unrecognised QR still yields `invalid_qr`, since it cannot identify an active site. Neither a rejection nor a review creates a clock event. Accepted event times come from PostgreSQL; the device timestamp is evidence only. Precise employee coordinates are retained only on individual attempts and scrubbed under `LOCATION_RETENTION_DAYS` (default 14).
 
 Correction requests contain the work date, reason, optional supporting info and proposed local `HH:mm` check-in/check-out times. At least one proposed time is required. The current DTO checks the date’s `YYYY-MM-DD` shape; clients should also validate that it is a real calendar date. Range-query dates receive the additional server-side calendar/date-order validation. Requests do not contain QR/PIN credentials or GPS coordinates. A review can be `approved` or `rejected`, with an optional note. A successful approval atomically updates the current attendance session, writes an adjustment event and appends review metadata; a stale session version returns `409`.
 
@@ -141,6 +168,8 @@ Manual payment submission records a reference for review. It does not start a ba
 
 ### Platform administration
 
+Platform administrators authenticate through a separate origin with `ADMIN_ORIGIN` and dedicated `ws_admin_session` cookie. `POST /platform/auth/login` requires password and an unused six-digit TOTP; `GET /platform/auth/me` restores that session and `POST /platform/auth/logout` revokes it. The cookie is host-only, scoped to `/api/v1/platform`, and is not shared with ordinary `ws_session` authentication. Platform routes enforce the administrator guard and exact configured origin.
+
 | Method and path | Access | Success |
 |---|---|---|
 | `GET /platform/organisations` | Platform administrator with MFA session | `200` accessible organisation metadata |
@@ -148,6 +177,23 @@ Manual payment submission records a reference for review. It does not start a ba
 | `GET /platform/payments` | Platform administrator with MFA session | `200` accessible payment records |
 | `POST /platform/payments/{id}/review` | Platform administrator with MFA session | `201` reviewed payment record |
 | `GET /platform/health` | Platform administrator with MFA session | `200` API/database health |
+
+### Attendance personal verification
+
+| Method and path | Access | Success |
+|---|---|---|
+| `GET /organisations/{org}/attendance/security/me` | Active employee | `200` own registered credentials and states |
+| `GET /organisations/{org}/attendance/security/credentials` | Owner | `200` credential review directory without public-key material |
+| `GET /organisations/{org}/attendance/security/indicators` | Owner | `200` seven-day review signals; not findings of misconduct |
+| `PUT /organisations/{org}/attendance/security/policy` | Owner | `200` updated `attendanceSecurity` policy |
+| `POST /organisations/{org}/attendance/security/registration/options` | Active employee | `201` WebAuthn creation options |
+| `POST /organisations/{org}/attendance/security/registration` | Active employee | `201` verified credential awaiting owner approval |
+| `POST /organisations/{org}/attendance/security/credentials/{id}/review` | Owner | `201` approved, rejected or revoked credential; approving a replacement revokes the previous credential |
+| `POST /organisations/{org}/attendance/security/assertion/options` | Active employee | `201` short-lived assertion challenge bound to the employee session, organisation, action and request UUID |
+
+Attendance policy values are `optional`, `required` and `required_non_backup`. When required, the browser creates a WebAuthn assertion using the API options, then submits the generated assertion in `AttemptInput.assertion` with the same `action` and `clientRequestId`. The server verifies the challenge, credential approval state, signature and backup policy before accepting attendance. User verification happens through the device authenticator; Nthawi does not collect or upload fingerprint or face data. A registered device credential does not prove who physically holds the device. Rejected attempts use the generated receipt error codes, including `attendance_verification_failed`, `credential_pending` and `credential_revoked`.
+
+Requests must use the exact generated OpenAPI schemas and route definitions. See the checked-in [OpenAPI document](./openapi.v1.json) and [generated types](./api-types.ts).
 
 ## Responses and errors
 
@@ -163,7 +209,7 @@ HTTP-level failures use this safe envelope (there is no `fields` map):
 }
 ```
 
-Status/code mapping: `400 INVALID_INPUT`, `401 UNAUTHENTICATED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT`, `413 TOO_LARGE`, `429 RATE_LIMITED`, and `503 UNAVAILABLE`. Other failures return `500 SERVER_ERROR`. Validation messages, stack traces, database details and secrets are not returned. The client should branch on HTTP status and stable `error.code`, then show the safe `message`; network and timeout failures have no API error envelope.
+Status/code mapping: `400 INVALID_INPUT`, `401 UNAUTHENTICATED` or `SESSION_EXPIRED`, `403 FORBIDDEN`, `RECENT_LOGIN_REQUIRED`, `ATTENDANCE_VERIFICATION_FAILED`, `CREDENTIAL_PENDING` or `CREDENTIAL_REVOKED`, `404 NOT_FOUND`, `409 CONFLICT`, `413 TOO_LARGE`, `429 RATE_LIMITED`, and `503 UNAVAILABLE`. Other failures return `500 SERVER_ERROR`. Validation messages, stack traces, database details and secrets are not returned. The client should branch on HTTP status and stable `error.code`, then show the safe `message`; network and timeout failures have no API error envelope.
 
 ## Runtime behavior and integration limitations
 

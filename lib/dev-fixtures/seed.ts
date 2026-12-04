@@ -122,12 +122,18 @@ export function createStore(now = new Date()): Store {
       latitude: -13.98312,
       longitude: 33.77418,
       radiusMeters: 80,
+      locationSource: 'MANUAL_MAP',
+      locationAccuracyMetres: null,
+      locationCapturedAt: null,
+      locationConfirmedAt: ago(18),
+      locationConfirmedBy: null,
       geofenceEnabled: true,
       status: 'active',
       createdAt: ago(18),
       credentials: { qrToken: 'q7m2x9k4d1a8w3e6r5t0yz', pin: '48213', updatedAt: ago(18) },
     },
     {
+      // Deliberately legacy: this row predates location provenance tracking.
       id: 'wp_kanengo',
       organisationId: ORG,
       name: 'Kanengo Warehouse',

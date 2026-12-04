@@ -140,17 +140,23 @@ test('returns CSV downloads as Blob values', async () => {
 const httpErrors = [
   [400, 'INVALID_INPUT'],
   [401, 'UNAUTHENTICATED'],
+  [401, 'SESSION_EXPIRED'],
+  [403, 'RECENT_LOGIN_REQUIRED'],
   [403, 'FORBIDDEN'],
   [404, 'NOT_FOUND'],
+  [408, 'REQUEST_TIMEOUT'],
   [409, 'CONFLICT'],
   [413, 'TOO_LARGE'],
   [429, 'RATE_LIMITED'],
   [500, 'SERVER_ERROR'],
   [503, 'UNAVAILABLE'],
+  [403, 'ATTENDANCE_VERIFICATION_FAILED'],
+  [403, 'CREDENTIAL_PENDING'],
+  [403, 'CREDENTIAL_REVOKED'],
 ] as const
 
 for (const [status, code] of httpErrors) {
-  test(`maps HTTP ${status} from the Contract v1 error envelope`, async () => {
+  test(`maps Contract v1 ${code} error envelope`, async () => {
     const client = createApiClient({
       fetcher: async () =>
         jsonResponse(status, {
@@ -339,6 +345,7 @@ test('proxy preserves Set-Cookie, forwards Origin and Cookie, and enforces no-st
           origin: 'http://localhost:3000',
           cookie: 'ws_session=old',
           'x-nthawi-request': '1',
+          'x-nthawi-client': '36.1',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ email: 'a@b.test', password: 'secret-password' }),
@@ -350,6 +357,7 @@ test('proxy preserves Set-Cookie, forwards Origin and Cookie, and enforces no-st
     expect(capturedHeaders.get('origin')).toBe('http://localhost:3000')
     expect(capturedHeaders.get('cookie')).toBe('ws_session=old')
     expect(capturedHeaders.get('x-nthawi-request')).toBe('1')
+    expect(capturedHeaders.get('x-nthawi-client')).toBe('36.1')
     expect(res.status).toBe(200)
     expect(res.headers.get('cache-control')).toBe('no-store')
     expect(res.headers.getSetCookie()).toEqual([

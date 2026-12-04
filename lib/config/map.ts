@@ -9,8 +9,11 @@
 const DEVELOPMENT_STYLE = 'https://tiles.openfreemap.org/styles/positron'
 
 export const MAP_STYLE_URL: string | null =
-  process.env.NEXT_PUBLIC_MAP_STYLE_URL ||
+  process.env.NEXT_PUBLIC_MAP_STYLE_URL?.trim() ||
   (process.env.NODE_ENV === 'development' ? DEVELOPMENT_STYLE : null)
+
+// Optional licensed imagery; no satellite requests until selected.
+export const SATELLITE_STYLE_URL = process.env.NEXT_PUBLIC_SATELLITE_STYLE_URL?.trim() || null
 
 export const GEOFENCE = {
   minRadius: 30,

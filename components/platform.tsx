@@ -1,6 +1,7 @@
 'use client'
 
 import { DATA_SOURCE } from '@/lib/api/client'
+import { formatDateTime } from '@/lib/time'
 import { useShell } from './shell'
 import {
   useAllPayments,
@@ -31,7 +32,7 @@ function Health() {
   if (waiting(q)) return <Wait queries={[q]} />
   return (
     <Panel title="Platform health">
-      <p className="caption">Checked {new Date(q.data!.checkedAt).toLocaleString()}</p>
+      <p className="caption">Checked <time dateTime={q.data!.checkedAt}>{formatDateTime(q.data!.checkedAt, 'UTC')} UTC</time></p>
       <Grid
         headers={['Service', 'State', 'Details']}
         rows={q.data!.services.map((s) => [s.name, badge(s.state), s.note || '—'])}
@@ -140,8 +141,8 @@ function Support() {
             g.organisationName,
             g.grantedTo,
             g.reason,
-            g.grantedAt,
-            g.expiresAt,
+            formatDateTime(g.grantedAt, 'UTC'),
+            formatDateTime(g.expiresAt, 'UTC'),
           ])}
         />
       </Panel>

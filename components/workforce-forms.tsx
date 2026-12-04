@@ -10,11 +10,13 @@ import type {
   WorkplaceInput,
 } from '@/lib/domain/types'
 import { DATA_SOURCE } from '@/lib/api/client'
+import { ApiHttpError } from '@/lib/api/errors'
 import { WEEKDAY_NAMES, WEEK_ORDER } from '@/lib/time'
 import { GEOFENCE } from '@/lib/config/map'
+import { isValidLatitude, isValidLongitude } from '@/lib/geo'
 import { Form, type FieldSpec } from './work-ui'
 import { useShell } from './shell'
-import { Boundary } from './workplace-location'
+import { WorkplaceLocationPicker, pinIssue, type Candidate, type ConfirmedPin } from './workplace-pin'
 import { shiftLengthMinutes } from '@/lib/attendance/logic'
 
 export function EmployeeForm({
@@ -136,32 +138,28 @@ export function EmployeeForm({
   )
 }
 export function WorkplaceForm({ workplace: w, done }: { workplace?: Workplace; done: () => void }) {
-  const { slug } = useShell(),
-    [point, setPoint] = useState<WorkplaceInput | null>(w || null)
+  const { slug } = useShell()
+  const [candidate, setCandidate] = useState<Candidate | null>(null)
+  const [confirmed, setConfirmed] = useState<ConfirmedPin | null>(null)
+  const [locationMessage, setLocationMessage] = useState('')
   return (
-    <div
-      onChange={(e) => {
-        const form = (e.target as HTMLInputElement).form
-        if (!form) return
-        const data = new FormData(form)
-        const lat = data.get('latitude'),
-          lng = data.get('longitude'),
-          radius = data.get('radiusMeters'),
-          accuracy = data.get('maxAccuracyMetres')
-        if (lat && lng && radius && Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180)
-          setPoint({
-            name: '',
-            address: '',
-            latitude: Number(lat),
-            longitude: Number(lng),
-            radiusMeters: Number(radius),
-            maxAccuracyMetres: accuracy ? Number(accuracy) : undefined,
-            geofenceEnabled: true,
-          })
-      }}
-    >
+    <div>
       <Form
         done={done}
+        groupIntro={(group, form) =>
+          group === 'Attendance boundary' && (
+            <WorkplaceLocationPicker
+              form={form}
+              workplace={w}
+              candidate={candidate}
+              confirmed={confirmed}
+              message={locationMessage}
+              onCandidate={setCandidate}
+              onConfirm={setConfirmed}
+              onMessage={setLocationMessage}
+            />
+          )
+        }
         refresh={['workplaces', 'my-work', 'organisation', 'onboarding']}
         button={w ? 'Save workplace' : 'Create workplace and codes'}
         fields={[
@@ -191,26 +189,6 @@ export function WorkplaceForm({ workplace: w, done }: { workplace?: Workplace; d
           },
           {
             group: 'Attendance boundary',
-            name: 'latitude',
-            label: 'Latitude',
-            type: 'number',
-            min: -90,
-            max: 90,
-            step: 'any',
-            value: w?.latitude,
-          },
-          {
-            group: 'Attendance boundary',
-            name: 'longitude',
-            label: 'Longitude',
-            type: 'number',
-            min: -180,
-            max: 180,
-            step: 'any',
-            value: w?.longitude,
-          },
-          {
-            group: 'Attendance boundary',
             name: 'radiusMeters',
             label: 'Allowed radius (metres)',
             type: 'number',
@@ -230,15 +208,7 @@ export function WorkplaceForm({ workplace: w, done }: { workplace?: Workplace; d
           },
         ]}
         validate={(v) => {
-          const lat = Number(v.latitude)
-          const lng = Number(v.longitude)
           const radius = Number(v.radiusMeters)
-          if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-            return 'Latitude must be between -90 and 90.'
-          }
-          if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
-            return 'Longitude must be between -180 and 180.'
-          }
           if (!Number.isInteger(radius) || radius < 1 || radius > 1000) {
             return 'Allowed radius must be a whole number from 1 to 1000 metres.'
           }
@@ -248,22 +218,54 @@ export function WorkplaceForm({ workplace: w, done }: { workplace?: Workplace; d
               return 'Maximum GPS uncertainty must be a whole number from 1 to 500 metres.'
             }
           }
+          const maxAccuracy = Number(v.maxAccuracyMetres || w?.maxAccuracyMetres || 50)
+          if (candidate && (!confirmed || confirmed.radiusMeters !== radius || confirmed.maxAccuracyMetres !== maxAccuracy)) {
+            return 'Confirm the staged workplace location and boundary or keep the saved pin before saving.'
+          }
+          if (!confirmed && w &&
+            (!isValidLatitude(w.latitude) || !isValidLongitude(w.longitude) ||
+              (w.latitude === 0 && w.longitude === 0))) {
+            return 'This saved location is a placeholder. Reconfirm the workplace location before saving.'
+          }
+          const boundary = confirmed ?? w
+          if (!boundary || boundary.radiusMeters !== radius ||
+            (boundary.maxAccuracyMetres ?? 50) !== maxAccuracy) {
+            return 'Review and confirm the workplace location and boundary before saving.'
+          }
+          return confirmed ? pinIssue(confirmed) : undefined
         }}
-        submit={(api, v) => {
+        submit={async (api, v) => {
           const input: WorkplaceInput = {
             name: v.name,
             address: v.address,
-            latitude: Number(v.latitude),
-            longitude: Number(v.longitude),
+            latitude: (confirmed ?? w)!.latitude,
+            longitude: (confirmed ?? w)!.longitude,
+            confirmation: confirmed?.locationSource === 'DEVICE_GEOLOCATION'
+              ? { locationSource: confirmed.locationSource, locationAccuracyMetres: confirmed.locationAccuracyMetres,
+                  locationCapturedAt: confirmed.locationCapturedAt }
+              : confirmed ? { locationSource: 'MANUAL_MAP' } : undefined,
             radiusMeters: Number(v.radiusMeters),
             ...(v.maxAccuracyMetres ? { maxAccuracyMetres: Number(v.maxAccuracyMetres) } : {}),
             geofenceEnabled: true,
             status: v.status as WorkplaceInput['status'],
           }
-          return w ? api.updateWorkplace(slug, w.id, input) : api.createWorkplace(slug, input)
+          try {
+            return await (w ? api.updateWorkplace(slug, w.id, input) : api.createWorkplace(slug, input))
+          } catch (error) {
+            // A failed reconfirmation must not leave the staged pin presented as if
+            // it replaced the location stored by the server.
+            if (w && (confirmed || candidate)) {
+              setConfirmed(null)
+              setCandidate(null)
+              setLocationMessage('')
+            }
+            if (error instanceof ApiHttpError && (error.code === 'INVALID_INPUT' || error.code === 'CONFLICT')) {
+              window.dispatchEvent(new Event('nthawi:check-update'))
+            }
+            throw error
+          }
         }}
       />
-      {point && <Boundary point={point} />}
     </div>
   )
 }

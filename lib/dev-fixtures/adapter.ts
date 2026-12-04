@@ -304,10 +304,14 @@ export function createSampleApi(): NthawiApi {
     },
     createWorkplace: async (slug, input) => {
       const { organisation } = ownerOnly(slug)
+      const { confirmation, ...fields } = input
+      if (!confirmation) throw new ApiError('validation', 'Confirm the workplace location.')
       const now = new Date().toISOString()
       const workplace: Workplace = {
         status: 'active',
-        ...input,
+        ...fields,
+        ...confirmation,
+        locationConfirmedAt: now,
         id: nextId('wp'),
         organisationId: organisation.id,
         createdAt: now,
@@ -322,7 +326,14 @@ export function createSampleApi(): NthawiApi {
     },
     updateWorkplace: async (slug, id, input) => {
       const { organisation } = ownerOnly(slug)
-      return copy(Object.assign(find(store.workplaces, id, organisation.id), input))
+      const { confirmation, ...fields } = input
+      const workplace = find(store.workplaces, id, organisation.id)
+      if (confirmation) Object.assign(workplace, {
+        locationAccuracyMetres: null,
+        locationCapturedAt: null,
+        locationConfirmedAt: new Date().toISOString(),
+      }, confirmation)
+      return copy(Object.assign(workplace, fields))
     },
     regenerateWorkplaceCredential: async (slug, id, credential) => {
       const { organisation } = ownerOnly(slug)
@@ -518,7 +529,7 @@ export function createSampleApi(): NthawiApi {
           name: organisation.name,
           timezone: organisation.timezone,
           pinLength: organisation.settings.pinLength,
-          allowPinEntry: organisation.settings.allowPinEntry,
+          allowPinEntry: organisation.settings.allowPinEntry ?? false,
         },
         employee,
         // Employees never receive workplace credentials.
@@ -582,7 +593,7 @@ export function createSampleApi(): NthawiApi {
       }
       if (workplace.id !== employee.workplaceId) return reject('workplace_not_assigned', workplace.id)
 
-      const proximity = checkProximity(input.position, workplace, organisation.settings.minGpsAccuracyMeters)
+      const proximity = checkProximity(input.position, workplace, organisation.settings.minGpsAccuracyMeters ?? 50)
       if (!proximity.ok) {
         return reject(proximity.reason, workplace.id, {
           distanceMeters: Math.round(proximity.distanceMeters),

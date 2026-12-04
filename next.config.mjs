@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Playwright can use a separate output directory without competing with an open dev server.
+  output: 'standalone',
   distDir: process.env.NTHAWI_NEXT_DIST_DIR ?? '.next',
   images: {
     unoptimized: true,

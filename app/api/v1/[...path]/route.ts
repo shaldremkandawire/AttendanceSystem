@@ -1,4 +1,5 @@
 import { type NextRequest } from 'next/server'
+import { CLIENT_REVISION } from '@/lib/api/revision'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -14,6 +15,7 @@ const FORWARDED_REQUEST_HEADERS = [
   'origin',
   'user-agent',
   'x-nthawi-request',
+  'x-nthawi-client',
   'x-worksure-request',
 ] as const
 
@@ -50,6 +52,9 @@ const ALLOWED_ROUTE_PATTERNS: readonly RegExp[] = [
   /^organisations\/[^/]+\/notifications\/read$/,
   /^organisations\/[^/]+\/exports\/[^/]+$/,
   /^platform\/(organisations|payments|health)$/,
+  /^platform\/auth\/(login|me|logout)$/,
+  /^organisations\/[^/]+\/attendance\/security\/(policy|me|credentials|registration|registration\/options|assertion\/options|indicators)$/,
+  /^organisations\/[^/]+\/attendance\/security\/credentials\/[^/]+\/review$/,
   /^platform\/organisations\/[^/]+$/,
   /^platform\/payments\/[^/]+\/review$/,
 ]
@@ -133,6 +138,13 @@ async function handleProxy(
   }
 
   const { path } = await context.params
+  const admin = process.env.NTHAWI_APP_AREA === 'admin'
+  const resource = path.join('/')
+  if (admin
+    ? !(path[0] === 'platform' || resource === 'plans')
+    : path[0] === 'platform') {
+    return errorResponse(404, 'NOT_FOUND', 'This resource was not found.')
+  }
   const upstreamPath = validateAndEncodePath(path)
   if (!upstreamPath) {
     return errorResponse(404, 'NOT_FOUND', 'This resource was not found.')
@@ -148,9 +160,21 @@ async function handleProxy(
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
+  if (admin && path[0] === 'platform') {
+    const configured = process.env.NTHAWI_ADMIN_ORIGIN
+    const supplied = request.headers.get('origin')
+    if (!configured || (supplied ? supplied !== configured :
+      request.method !== 'GET' || request.headers.get('sec-fetch-site') === 'cross-site')) {
+      return errorResponse(403, 'FORBIDDEN', 'Access is restricted.')
+    }
+    headers.set('origin', configured)
+  }
 
   let body: ArrayBuffer | undefined
   if (!['GET', 'HEAD'].includes(request.method)) {
+    if (!resource.endsWith('auth/logout') && request.headers.get('x-nthawi-client') !== CLIENT_REVISION) {
+      return errorResponse(409, 'CONFLICT', 'Refresh Nthawi before submitting this change.')
+    }
     const declaredLength = Number(request.headers.get('content-length') ?? '0')
     if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
       return errorResponse(413, 'TOO_LARGE', 'The request is too large.')
@@ -160,6 +184,15 @@ async function handleProxy(
       return errorResponse(413, 'TOO_LARGE', 'The request is too large.')
     }
     if (buffer.byteLength > 0) body = buffer
+  }
+  if (resource.endsWith('auth/login') && request.method === 'POST') {
+    try {
+      const input = JSON.parse(new TextDecoder().decode(body))
+      if (admin ? !/^\d{6}$/.test(input.otp ?? '') : 'otp' in input)
+        return errorResponse(401, 'UNAUTHENTICATED', 'Sign-in failed.')
+    } catch {
+      return errorResponse(400, 'INVALID_INPUT', 'Check the supplied information.')
+    }
   }
 
   const controller = new AbortController()
@@ -199,6 +232,10 @@ async function handleProxy(
     }
 
     const payload = await upstream.arrayBuffer()
+    if (upstream.ok && (resource === 'auth/login' || (resource === 'auth/me' && request.method === 'GET'))) {
+      const session = JSON.parse(new TextDecoder().decode(payload))
+      if ('platformAdmin' in session && session.platformAdmin !== admin) return errorResponse(403, 'FORBIDDEN', 'Access is restricted.')
+    }
     return new Response(payload.byteLength > 0 ? payload : null, {
       status: upstream.status,
       headers: responseHeaders,

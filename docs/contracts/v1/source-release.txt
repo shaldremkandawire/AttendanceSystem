@@ -1,2 +1,10 @@
-Release: v0.1.0
-Commit: 08f511f241fc210397912ac2c42440a5c50a6daf
+Contract: Nthawi API v1, Phase 36 release candidate
+Backend repository: https://github.com/techpact-team/NthawiBackend
+Backend checkout: release/phase36-backend @ 506a0677e169c2eb3497de92d9ae28601163d50e
+Backend release: v0.2.0-rc.1 (proposed)
+Backend working tree: clean at synchronization
+OpenAPI SHA-256: 780bc712bd38c9f9a75efc480955191cb4d8de5e1cf458d1d50595eff283bdf6
+Generated types SHA-256: 6bcb02d7f1906e7fe96a1aeb6f6b75dfd37eb81a50adea20175da7c2841b3059
+
+Both frontend contract files match the backend working tree.
+Final GitHub Actions verification is required before publication.
