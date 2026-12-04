@@ -321,7 +321,7 @@ jobs:
 
       - name: Publish verified frontend image
         env:
-          IMAGE: ghcr.io/techpact-team/attendancesystem-web
+          IMAGE: ghcr.io/techpact-team/nthawifrontend-web
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
