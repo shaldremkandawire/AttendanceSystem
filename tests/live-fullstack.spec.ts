@@ -437,6 +437,51 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   )
 
   // Move inside geofence and scan the real QR poster via emulated camera
+  const cdp = await empContext.newCDPSession(empPage)
+  await cdp.send('WebAuthn.enable')
+  const authenticatorOptions = {
+    protocol: 'ctap2' as const, transport: 'internal' as const, hasUserVerification: true,
+    hasResidentKey: true, isUserVerified: true, automaticPresenceSimulation: true,
+  }
+  const firstDevice = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: authenticatorOptions })
+  await ownerPage.goto(`/workspace/${orgSlug}/settings`)
+  const security = ownerPage.locator('.panel').filter({ has: ownerPage.getByRole('heading', { name: 'Attendance security', exact: true }) })
+  async function setPolicy(policy: string) {
+    await security.getByLabel('Personal verification policy').selectOption(policy)
+    const saved = ownerPage.waitForResponse(res => res.url().endsWith('/attendance/security/policy') && res.request().method() === 'PUT')
+    await security.getByRole('button', { name: 'Save attendance policy' }).click()
+    expect((await saved).status()).toBe(200)
+  }
+  async function review(decision: string) {
+    await ownerPage.reload()
+    await security.getByRole('button', { name: decision }).click()
+    await ownerPage.getByRole('dialog').getByRole('button', { name: decision }).click()
+    await expect(ownerPage.getByRole('dialog')).not.toBeVisible()
+  }
+  await setPolicy('required_non_backup')
+  await empPage.reload()
+  await expect(empPage.getByRole('button', { name: 'Open camera' })).toHaveCount(0)
+  await empPage.getByRole('button', { name: 'Register attendance credential' }).click()
+  await expect(empPage.getByText(/Registration awaiting employer approval/)).toBeVisible()
+  await expect(empPage.getByRole('button', { name: 'Enter PIN' })).toHaveCount(0)
+  const assertionOptionsPath = `/api/v1/organisations/${orgSlug}/attendance/security/assertion/options`
+  const requestOptions = () => empContext.request.post(assertionOptionsPath, {
+    headers: { origin: FRONTEND_URL, 'x-nthawi-request': '1', 'x-nthawi-client': '36.1' },
+    data: { action: 'CHECK_IN', clientRequestId: randomUUID() },
+  })
+  const pendingOptions = await requestOptions()
+  expect(pendingOptions.ok()).toBe(false)
+  expect((await pendingOptions.json()).error.code).toBe('CREDENTIAL_PENDING')
+  await review('Approve registration')
+  await empPage.reload()
+  await expect(empPage.getByText(/Your account has an approved attendance credential/)).toBeVisible()
+  const verifiedActions: string[] = []
+  empPage.on('request', req => {
+    if (req.url().endsWith('/attendance/attempts') && req.method() === 'POST') {
+      const body = req.postDataJSON()
+      if (body.assertion?.signature) verifiedActions.push(body.action)
+    }
+  })
   await empContext.addInitScript(
     ({ image }) => {
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
@@ -474,9 +519,39 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
   await empPage.getByRole('button', { name: 'Enter PIN' }).click()
   await empPage.getByLabel('Workplace PIN').fill(workplacePin)
   await empContext.setGeolocation({ latitude: -13.98312, longitude: 33.77418, accuracy: 8 })
+  // Lose only the browser's checkout response after the real API commits the signed attempt.
+  let checkoutRequestId = ''
+  await empPage.route('**/attendance/attempts', async route => {
+    checkoutRequestId = route.request().postDataJSON().clientRequestId
+    const receipt = await route.fetch()
+    expect(receipt.status()).toBe(201)
+    expect((await receipt.json()).success).toBe(true)
+    await route.abort('failed')
+  }, { times: 1 })
   await empPage.getByRole('button', { name: 'Check out with PIN' }).click()
   await expect(empPage.getByRole('heading', { name: 'Check-out recorded' })).toBeVisible()
   await expect(empPage.getByText('Gross elapsed hours:')).toBeVisible()
+  expect(verifiedActions).toEqual(['CHECK_IN', 'CHECK_OUT'])
+  expect(checkoutRequestId).toMatch(/^[a-f0-9-]{36}$/)
+  expect(sql(`select count(*) from attendance_attempts where client_request_id='${checkoutRequestId}'`)).toBe('1')
+  await cdp.send('WebAuthn.removeVirtualAuthenticator', firstDevice)
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: authenticatorOptions })
+  await empPage.getByText('Lost or replaced your phone?').click()
+  await empPage.getByRole('button', { name: 'Register replacement credential' }).click()
+  await expect(empPage.getByText(/Registration awaiting employer approval/)).toBeVisible()
+  await review('Approve registration')
+  await empPage.reload()
+  const myCredentials = empPage.locator('#attendance-registration')
+  await expect(myCredentials.getByText('Revoked', { exact: true })).toHaveCount(1)
+  await expect(myCredentials.getByText('Approved', { exact: true })).toHaveCount(1)
+  await review('Revoke credential')
+  await empPage.reload()
+  await expect(myCredentials.getByText('Revoked', { exact: true })).toHaveCount(2)
+  const revokedOptions = await requestOptions()
+  expect(revokedOptions.ok()).toBe(false)
+  expect((await revokedOptions.json()).error.code).toBe('CREDENTIAL_REVOKED')
+  // The remaining receipt tests exercise the optional-policy contract on this disposable tenant.
+  await setPolicy('optional')
 
   // Exercise the current receipt contract directly: fresh single fix, exact
   // accuracy and device capture time, business rejections inside HTTP 201,
@@ -681,9 +756,18 @@ test('live full-stack owner, employee, supervisor, security, and PWA journeys', 
 
   await ownerPage.goto(`/workspace/${orgSlug}/settings`)
   await expect(ownerPage.getByRole('heading', { name: 'Settings' })).toBeVisible()
-  await expect(ownerPage.getByText('workplace.updated').first()).toBeVisible()
-  await ownerPage.getByRole('button', { name: 'Next' }).click()
-  await expect(ownerPage.getByText('workplace.created').first()).toBeVisible()
+  const audit = ownerPage.locator('.panel').filter({ has: ownerPage.getByRole('heading', { name: 'Audit log', exact: true }) })
+  const auditPages: string[][] = []
+  const nextPage = audit.getByRole('button', { name: 'Next' })
+  do {
+    auditPages.push(await audit.locator('tbody td:nth-child(2)').allTextContents())
+    if (!(await nextPage.isEnabled())) break
+    await nextPage.click()
+  } while (auditPages.length < 10)
+  expect(auditPages.length).toBeGreaterThan(1)
+  expect(auditPages.flat()).toEqual(expect.arrayContaining([
+    'workplace.updated', 'workplace.created', 'credential.approved', 'credential.revoked_on_replacement',
+  ]))
 
   await ownerPage.goto(`/workspace/${orgSlug}/subscription`)
   await ownerPage.getByRole('button', { name: 'Submit payment reference' }).click()

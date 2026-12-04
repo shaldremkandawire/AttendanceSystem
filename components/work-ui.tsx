@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import { useForm, type UseFormReturn } from 'react-hook-form'
 import { z } from 'zod'
 import {
@@ -144,6 +144,10 @@ type ModalProps = {
   label: string
   title?: string
   children: (close: () => void) => ReactNode
+  triggerClassName?: string
+  triggerContent?: ReactNode
+  triggerLabel?: string
+  triggerTitle?: string
 }
 
 function ModalFrame({
@@ -152,13 +156,23 @@ function ModalFrame({
   children,
   open,
   setOpen,
+  triggerClassName = 'btn outline',
+  triggerContent,
+  triggerLabel,
+  triggerTitle,
 }: ModalProps & {
   open: boolean
   setOpen: (open: boolean) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger className="btn outline">{label}</DialogTrigger>
+      <DialogTrigger
+        className={triggerClassName}
+        aria-label={triggerLabel}
+        title={triggerTitle}
+      >
+        {triggerContent ?? label}
+      </DialogTrigger>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
         <DialogTitle>{title}</DialogTitle>
         {open && children(() => setOpen(false))}
@@ -353,36 +367,73 @@ export function Action({
   submit,
   refresh,
   confirm,
+  icon,
+  compact = false,
+  success,
 }: {
   label: string
   submit: (api: NthawiApi) => Promise<unknown>
   refresh: string[]
   confirm?: string
+  icon?: ReactNode
+  compact?: boolean
+  success?: string
 }) {
   const { run, pending } = useApiAction()
-  const act = () => run(submit, { invalidate: refresh })
+  const inFlight = useRef(false)
+  const act = async () => {
+    // Guard the whole click-to-settle window, not just React's pending state.
+    if (inFlight.current) return { ok: false as const, error: undefined }
+    inFlight.current = true
+    try {
+      return await run(submit, { invalidate: refresh, success })
+    } finally {
+      inFlight.current = false
+    }
+  }
+  const className = compact ? 'btn outline icon-action' : 'btn outline'
+  const content = (
+    <>
+      {icon && <span className="action-icon" aria-hidden="true">{icon}</span>}
+      <span className={compact ? 'action-label' : undefined}>{label}</span>
+    </>
+  )
+  const accessible = compact ? { 'aria-label': label, title: label } : {}
   if (confirm)
     return (
-      <Modal label={label}>
+      <Modal
+        label={label}
+        triggerClassName={className}
+        triggerContent={content}
+        triggerLabel={compact ? label : undefined}
+        triggerTitle={compact ? label : undefined}
+      >
         {(close) => (
           <>
             <p>{confirm}</p>
             <button
               className="btn primary"
               disabled={pending}
+              aria-busy={pending}
               onClick={async () => {
                 if ((await act()).ok) close()
               }}
             >
-              {label}
+              {pending ? 'Working…' : label}
             </button>
           </>
         )}
       </Modal>
     )
   return (
-    <button className="btn outline" disabled={pending} onClick={act}>
-      {label}
+    <button
+      className={className}
+      disabled={pending}
+      aria-busy={pending}
+      onClick={act}
+      {...accessible}
+    >
+      {pending && compact ? <span className="action-spinner" aria-hidden="true" /> : content}
     </button>
   )
 }
@@ -404,12 +455,14 @@ export function Grid({
   exportName,
   empty = 'No matching records.',
   pageSize = 12,
+  className,
 }: {
   headers: string[]
   rows: Cell[][]
   exportName?: string
   empty?: string
   pageSize?: number
+  className?: string
 }) {
   const [page, setPage] = useState(0)
   const [order, setOrder] = useState({ index: -1, dir: 1 })
@@ -436,7 +489,7 @@ export function Grid({
   return (
     <>
       <div className="table-scroll" tabIndex={0} aria-label="Scrollable records">
-        <table>
+        <table className={className}>
           <thead>
             <tr>
               {headers.map((h, i) => (

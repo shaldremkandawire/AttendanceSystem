@@ -39,6 +39,7 @@ docs/phase36/*.jpg
 docs/phase36/*.jpeg
 docs/phase36/*.webp
 docs/phase36/screenshots/
+docs/phase37/screenshots/
 # Release engineering exclusions
 backend-src/
 docs/phase36/*.png

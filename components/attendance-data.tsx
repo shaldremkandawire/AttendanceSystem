@@ -267,8 +267,8 @@ export function DayTable({
           'Presence',
           'Verification',
           liveMode ? 'Gross elapsed hours' : 'Hours',
-          'Original in / out',
         ]}
+        className="attendance-table"
         rows={rows.map((r) => [
           {
             text: r.employee.fullName,
@@ -287,11 +287,15 @@ export function DayTable({
           badge(r.presence === 'none' ? null : r.presence),
           badge(r.verification),
           formatDuration(r.workedMinutes),
-          r.record?.original
-            ? `${formatTime(r.record.original.checkInAt, tz)} / ${formatTime(r.record.original.checkOutAt, tz)}`
-            : '—',
         ])}
       />
+      <p className="caption">
+        Check-in and check-out show the effective times. Original times remain in the{' '}
+        <Link className="text-link" href={`${base}/attendance/corrections`}>
+          correction history
+        </Link>
+        .
+      </p>
       {liveMode && onServerExport && (
         <div className="row" style={{ marginTop: '0.75rem' }}>
           <button
@@ -340,6 +344,7 @@ function SummaryTable({ rows, mode }: { rows: DayRow[]; mode: string }) {
   })
   return (
     <Grid
+      className="attendance-table"
       headers={[
         human(mode),
         'Employee-days',
@@ -951,6 +956,7 @@ function SampleAttendanceView({ page }: { page: string }) {
           <SummaryTable rows={filtered} mode={mode} />
         ) : timesheets && mode === 'weekly' ? (
           <Grid
+            className="attendance-table"
             headers={['Employee', 'Week starting', 'Completed hours', 'Missing check-outs']}
             rows={Array.from(
               groupBy(filtered, (r) => `${r.employee.id}:${startOfWeek(r.date)}`),
@@ -1027,6 +1033,7 @@ function FollowUp({
         </Link>
       </p>
       <Grid
+        className="attendance-table"
         headers={['Employee', 'Follow-up', 'Time']}
         rows={[
           ...items.map((r) => [

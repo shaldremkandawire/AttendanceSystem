@@ -150,6 +150,7 @@ function SchedulesList() {
       </Heading>
       <Panel title="Weekly schedule">
         <Grid
+          className="attendance-table"
           headers={[
             'Schedule',
             ...WEEK_ORDER.map((d) => WEEKDAY_LABELS[d]),
@@ -370,6 +371,7 @@ function WorkforceWithAttendance({
         <Poster key={w.credentials?.qrToken} workplace={w} />
         <Panel title="Assigned employees">
           <Grid
+            className="attendance-table"
             headers={['Employee', 'Role']}
             rows={employees
               .filter((e) => e.workplaceId === id)
@@ -435,6 +437,7 @@ function WorkforceWithAttendance({
           />
         </div>
         <Grid
+          className="attendance-table"
           headers={[
             'Employee',
             'Employee ID',

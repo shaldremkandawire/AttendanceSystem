@@ -84,6 +84,10 @@ test('dedicated admin origin requires TOTP, restores its isolated session, and s
     otp: '654321',
   })
   await expect(page.getByRole('heading', { name: 'Platform overview' })).toBeVisible()
+  for (const width of [320, 360, 390, 414, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
   const adminCookie = (await page.context().cookies()).find((cookie) => cookie.name === 'ws_admin_session')
   expect(adminCookie).toMatchObject({ httpOnly: true, path: '/api/v1/platform' })
   expect(await page.evaluate(() => document.cookie)).not.toContain('ws_admin_session')

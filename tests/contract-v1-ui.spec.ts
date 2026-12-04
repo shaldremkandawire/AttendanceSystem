@@ -475,6 +475,7 @@ test('QR receipt recovery preserves a delayed GPS timestamp, REVIEW_REQUIRED UI,
             timezone: 'Africa/Blantyre',
             pinLength: 5,
             allowPinEntry: true,
+            attendanceSecurity: 'optional',
           },
           employee: {
             id: 'emp-1',
@@ -654,7 +655,9 @@ test('QR receipt recovery preserves a delayed GPS timestamp, REVIEW_REQUIRED UI,
   await expect(page.getByRole('link', { name: 'Request a correction →' })).toBeVisible()
 
   await page.goto('/workspace/chitsime/reports')
-  await expect(page.locator('main')).not.toContainText('Unavailable')
+  // Check the loaded report rather than the transient session-loading gate.
+  await expect(page.getByRole('button', { name: 'Create stored export' })).toBeVisible()
+  await expect(page.getByRole('main')).not.toContainText('Unavailable')
   await page.getByRole('button', { name: 'Create stored export' }).click()
   await expect(page.getByText('exp-123')).toBeVisible()
   await page.getByRole('button', { name: 'Get 60s download link' }).click()
@@ -873,7 +876,10 @@ test('slow mobile QR decode with delayed GPS and reacquisition after stale_locat
     Object.defineProperty(window, 'AuthenticatorAssertionResponse', { configurable: true, value: FakeAssertionResponse })
     Object.defineProperty(navigator, 'credentials', { configurable: true, value: {
       get: async () => {
-        sessionStorage.setItem('nthawi-webauthn-complete', '1')
+        if (sessionStorage.getItem('nthawi-gps-ready') !== '1') {
+          throw new Error('Verification must follow fresh location acquisition.')
+        }
+        sessionStorage.removeItem('nthawi-gps-ready')
         return new FakePublicKeyCredential()
       },
     } })
@@ -909,9 +915,6 @@ test('slow mobile QR decode with delayed GPS and reacquisition after stale_locat
     Object.defineProperty(navigator, 'geolocation', {
       value: {
         watchPosition(success: PositionCallback) {
-          if (sessionStorage.getItem('nthawi-webauthn-complete') !== '1') {
-            throw new Error('Location acquisition must follow personal verification.')
-          }
           watchCalls += 1
           const callIndex = watchCalls
           const age = callIndex === 1 ? 12_000 : 0
@@ -920,7 +923,8 @@ test('slow mobile QR decode with delayed GPS and reacquisition after stale_locat
           timers.push(
             window.setTimeout(() => {
               const timestamp = Date.now() - age
-              document.body.dataset[`readingTime${callIndex}`] = new Date(timestamp).toISOString()
+               document.body.dataset[`readingTime${callIndex}`] = new Date(timestamp).toISOString()
+               sessionStorage.setItem('nthawi-gps-ready', '1')
               success({ coords: { latitude: -13.98, longitude: 33.77, accuracy }, timestamp } as GeolocationPosition)
             }, delay),
           )
@@ -1106,6 +1110,10 @@ test('slow mobile QR decode with delayed GPS and reacquisition after stale_locat
         allowCredentials: [{ type: 'public-key', id: 'AQID' }],
       }))
     }
+    if (path === '/organisations/chitsime/attendance/security/me') return route.fulfill(json(200, [{
+      id: 'registration-1', employeeId: 'emp-1', status: 'approved', createdAt: '2026-12-03T04:00:00Z',
+      backupEligible: false, backedUp: false,
+    }]))
 
     return route.fulfill(json(200, []))
   })

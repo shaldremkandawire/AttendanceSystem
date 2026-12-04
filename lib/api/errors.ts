@@ -134,18 +134,18 @@ export const httpErrorCopy: Record<ApiHttpErrorCode, ErrorCopy> & {
     },
     ATTENDANCE_VERIFICATION_FAILED: {
       code: 'ATTENDANCE_VERIFICATION_FAILED',
-      title: 'Personal verification failed',
-      description: 'Use an approved attendance credential and try again, or request an attendance exception.',
+      title: 'Your attendance device could not be verified',
+      description: 'Retry, use the previously approved device, or ask your employer for a replacement.',
     },
     CREDENTIAL_PENDING: {
       code: 'CREDENTIAL_PENDING',
-      title: 'Credential awaiting approval',
-      description: 'Your employer must approve this attendance credential before it can be used.',
+      title: 'Registration awaiting employer approval',
+      description: 'Your employer must approve this credential before it can record attendance.',
     },
     CREDENTIAL_REVOKED: {
       code: 'CREDENTIAL_REVOKED',
-      title: 'Credential no longer active',
-      description: 'Register a replacement attendance credential or request an attendance exception.',
+      title: 'This credential was revoked',
+      description: 'Ask your employer to authorise a replacement or request an attendance exception.',
     },
     NETWORK_ERROR: {
       code: 'NETWORK_ERROR',

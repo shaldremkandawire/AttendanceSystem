@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: ['**/contract-v1-ui.spec.ts', '**/live-fullstack.spec.ts'],
+  testMatch: ['**/contract-v1-ui.spec.ts', '**/live-fullstack.spec.ts', '**/phase37-contract.spec.ts'],
   workers: 1,
   timeout: 120_000,
   expect: { timeout: 20_000 },

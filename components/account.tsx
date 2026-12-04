@@ -111,10 +111,10 @@ export function Account({ mode, token, admin = false, localSignOut = false }: { 
 
   return (
     <div className="account-page">
-      <Brand />
+      <Brand account />
       <main id="content" className="account-card">
         {!admin && <Link href="/" className="btn outline">← Back to home</Link>}
-        <p className="eyebrow">Nthawi / {mode === 'preview' ? 'Development' : admin ? 'Administration' : 'Accounts'}</p>
+        <p className="eyebrow">{mode === 'preview' ? 'Development' : admin ? 'Administration' : 'Accounts'}</p>
         <h1>{admin ? 'Super Admin sign in' : titles[mode]}</h1>
         {localSignOut && <p className="notice">Signed out on this device. Server sign-out could not be confirmed. Reconnect before signing in again.</p>}
         {mode === 'preview' ? (

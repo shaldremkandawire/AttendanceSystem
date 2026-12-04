@@ -1,9 +1,9 @@
 import type { AttendanceFailureCode } from '@/lib/domain/types'
 
 const messages: Record<AttendanceFailureCode, string> = {
-  attendance_verification_failed: 'Personal verification was not accepted. Start again for a fresh challenge or request an exception.',
-  credential_revoked: 'This credential was revoked. Register a replacement or request an attendance exception.',
-  credential_pending: 'Your credential is awaiting employer approval.',
+  attendance_verification_failed: 'Your attendance device could not be verified. Retry, use the previously approved device, or request a replacement.',
+  credential_revoked: 'This credential was revoked. Ask your employer to authorise a replacement or request an attendance exception.',
+  credential_pending: 'Registration awaiting employer approval. Your employer must approve it before you can record attendance.',
   outside_boundary: 'You appear to be outside the permitted workplace boundary.',
   low_accuracy: 'Location accuracy is insufficient. Move to an open area and try again.',
   invalid_workplace_configuration:

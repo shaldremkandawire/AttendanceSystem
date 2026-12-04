@@ -34,7 +34,7 @@ import {
 } from './work-ui'
 import { SignOut, useShell } from './shell'
 import { Range } from './attendance-data'
-import { EmployeeSecurity } from './attendance-security'
+import { EmployeeSecurity, useEmployeeCredentials } from './attendance-security'
 
 function serverPresence(record: AttendanceRecord | null): Presence {
   if (!record?.checkIn) return 'none'
@@ -80,6 +80,7 @@ function EmployeeRecords({ page }: { page: string }) {
   }
   const records = useMyAttendance(slug, today ? range : null),
     cor = useMyCorrections(page === 'history' ? slug : null)
+  const credentials = useEmployeeCredentials(slug, page === 'clock' && DATA_SOURCE === 'api')
   const queries = page === 'history' ? [work, records, cor] : [work, records]
   if (waiting(...queries) || !now || !tz) return <Wait queries={queries} message="Retrieving your attendance records…" />
   const ctx = work.data!,
@@ -133,8 +134,11 @@ function EmployeeRecords({ page }: { page: string }) {
   if (page === 'clock')
     return (
       <>
-        <Clock key={`${ctx.organisation.id}:${e.id}:${workplace?.id}`} work={ctx} complete={complete} action={action} shiftDate={record?.date || today} />
-        {liveMode && <EmployeeSecurity policy={ctx.organisation.attendanceSecurity ?? 'optional'} />}
+        <Clock key={`${ctx.organisation.id}:${e.id}:${workplace?.id}`} work={ctx} complete={complete} action={action}
+          shiftDate={record?.date || today}
+          registrationNeeded={liveMode && ctx.organisation.attendanceSecurity !== 'optional' &&
+            (!ctx.organisation.attendanceSecurity || !credentials.data?.some(key => key.status === 'approved'))}
+          securityPanel={liveMode && <EmployeeSecurity policy={ctx.organisation.attendanceSecurity} timezone={tz} keys={credentials} />} />
       </>
     )
   if (page === 'schedule')
@@ -186,13 +190,13 @@ function EmployeeRecords({ page }: { page: string }) {
             </p>
           )}
           <Grid
+            className="attendance-table"
             headers={[
               'Date',
               'Check-in',
               'Check-out',
               liveMode ? 'Gross elapsed hours' : 'Hours',
               'Verification',
-              'Original in / out',
             ]}
             rows={[...records.data!]
               .sort((a, b) => b.date.localeCompare(a.date))
@@ -220,12 +224,13 @@ function EmployeeRecords({ page }: { page: string }) {
                   formatTime(r.checkOut?.at, tz),
                   formatDuration(day?.workedMinutes),
                   human(day?.verification || 'unconfirmed'),
-                  r.original
-                    ? `${formatTime(r.original.checkInAt, tz)} / ${formatTime(r.original.checkOutAt, tz)}`
-                    : '—',
                 ]
               })}
           />
+          <p className="caption">
+            These are the effective times. Original times are shown with your correction requests
+            below.
+          </p>
         </Panel>
         <Panel title="My correction requests">
           <TaskModal

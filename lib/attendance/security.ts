@@ -24,8 +24,24 @@ export function supportsVerification() {
     typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials
 }
 
-export function credentialError() {
-  return new ApiError('validation', 'Personal verification did not finish. Use your registered credential and try again, or request an attendance exception.')
+type CredentialFailure = 'cancelled' | 'unsupported' | 'failed'
+
+/** User-facing copy only: never expose WebAuthn exception text or challenges. */
+export function credentialError(reason: CredentialFailure = 'failed') {
+  const description = reason === 'cancelled'
+    ? 'Device verification was cancelled. Try again when you are ready.'
+    : reason === 'unsupported'
+      ? 'This authenticator is not supported. Use a supported passkey or security key, or ask your employer for an exception.'
+      : 'Your attendance device could not be verified. Use the previously approved attendance device and try again, or ask your employer for a replacement.'
+  return new ApiError('validation', description)
+}
+
+function verificationFailure(error: unknown): CredentialFailure {
+  if (error instanceof DOMException) {
+    if (error.name === 'AbortError') return 'cancelled'
+    if (error.name === 'NotSupportedError') return 'unsupported'
+  }
+  return 'failed'
 }
 
 export const personalSecurity = {
@@ -50,7 +66,7 @@ export async function registerCredential(org: string, signal: AbortSignal) {
     ...options, rp, challenge: bytes(options.challenge), user: { name: user.name, displayName: user.displayName, id: bytes(user.id) },
     pubKeyCredParams: options.pubKeyCredParams.map(({ alg }) => ({ type: 'public-key', alg })),
     excludeCredentials: options.excludeCredentials.map(descriptor),
-  } }).catch(() => { throw credentialError() })
+  } }).catch((error) => { throw credentialError(verificationFailure(error)) })
   if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAttestationResponse)) throw credentialError()
   return api.request('/organisations/{org}/attendance/security/registration', 'post', {
     pathParams: { org }, signal, body: {
@@ -66,7 +82,7 @@ export async function verifyCredential(org: string, input: components['schemas']
   })
   const credential = await navigator.credentials.get({ signal, publicKey: {
     ...options, challenge: bytes(options.challenge), allowCredentials: options.allowCredentials.map(descriptor),
-  } }).catch(() => { throw credentialError() })
+  } }).catch((error) => { throw credentialError(verificationFailure(error)) })
   if (!(credential instanceof PublicKeyCredential) || !(credential.response instanceof AuthenticatorAssertionResponse)) throw credentialError()
   const { clientDataJSON, authenticatorData, signature, userHandle } = credential.response
   return {

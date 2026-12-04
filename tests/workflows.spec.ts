@@ -307,7 +307,7 @@ test('supervisor scope and responsive navigation', async ({ page }) => {
   await expect(page.getByRole('combobox', { name: 'Workplace', exact: true })).not.toContainText(
     'Area 3 Shop',
   )
-  for (const width of [360, 390, 768, 1024, 1440]) {
+  for (const width of [320, 360, 390, 414, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 800 })
     await noOverflow(page)
   }

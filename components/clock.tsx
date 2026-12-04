@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
 import { CheckCircle, QrCode } from 'lucide-react'
 import { DATA_SOURCE, getApi } from '@/lib/api/client'
@@ -86,11 +86,15 @@ export function Clock({
   action,
   complete,
   shiftDate,
+  registrationNeeded,
+  securityPanel,
 }: {
   work: MyWorkContext
   action: AttendanceAction
   complete: boolean
   shiftDate: string
+  registrationNeeded: boolean
+  securityPanel: ReactNode
 }) {
   const { session } = useShell()
   const receiptKey = `nthawi.receipt:${work.organisation.id}:${work.employee.id}:${session.user.id}`
@@ -165,7 +169,7 @@ export function Clock({
   async function submit(credential: string) {
     const earlier = localStorage.getItem(receiptKey)
     if (earlier) setPendingRequestId(earlier)
-    if (phase || pending || earlier || pendingRequestId) return
+    if (phase || pending || earlier || pendingRequestId || registrationNeeded) return
     setError('')
     setReviewRequired(false)
     setCanRequestCorrection(false)
@@ -213,10 +217,26 @@ export function Clock({
 
     const clientRequestId = crypto.randomUUID()
     let assertion: import('@/docs/contracts/v1/api-types').components['schemas']['AssertionInput'] | undefined
-    const securityPolicy = work.organisation.attendanceSecurity ?? 'optional'
+    setPhase('Checking your location…')
+    let pos: GeolocationPosition
+    const site = work.workplace
+    const limit = site?.maxAccuracyMetres ?? 50
+    try {
+      pos = await location.capture({
+        duration: ATTENDANCE_ACQUISITION_MS,
+        target: limit,
+        needsImprovement: (p) => !!site &&
+          Math.abs(distanceMeters(p.coords, site) - site.radiusMeters) <= p.coords.accuracy,
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to obtain a reliable location.')
+      setPhase('')
+      return
+    }
+    const securityPolicy = work.organisation.attendanceSecurity
     if (DATA_SOURCE === 'api' && securityPolicy !== 'optional') {
       if (!supportsVerification()) {
-        setError('This device does not support personal attendance verification. Use a supported device or request an attendance exception.')
+        setError('This authenticator is not supported. Use a supported passkey or security key, or ask your employer for an exception.')
         setCanRequestCorrection(true)
         setCredentialException(true)
         setPhase('')
@@ -243,25 +263,7 @@ export function Clock({
       }
     }
 
-    // Collect location after the authenticator prompt so deliberate user
-    // verification cannot age the selected device reading before submission.
-    setPhase('Checking your location…')
-    let pos: GeolocationPosition
-    const site = work.workplace
-    const limit = site?.maxAccuracyMetres ?? 50
-    try {
-      pos = await location.capture({
-        duration: ATTENDANCE_ACQUISITION_MS,
-        target: limit,
-        needsImprovement: (p) => !!site &&
-          Math.abs(distanceMeters(p.coords, site) - site.radiusMeters) <= p.coords.accuracy,
-      })
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to obtain a reliable location.')
-      setPhase('')
-      return
-    }
-
+    // A slow authenticator prompt must not turn an old fix into fresh evidence.
     if (!isLocationTimestampWithinBackendWindow(pos.timestamp)) {
       setError('The location reading is outside the API time window. Acquire a fresh location and try again.')
       setPhase('')
@@ -370,6 +372,7 @@ export function Clock({
   return (
     <>
       <Heading title="Time clock" note={work.workplace?.name || 'No workplace assigned'} />
+      {registrationNeeded && securityPanel}
       <Pending key={version} work={work} />
       {result && record ? (
         <Panel title={result.action === 'check_in' ? 'Check-in recorded' : 'Check-out recorded'}>
@@ -397,9 +400,10 @@ export function Clock({
           <p>
             {complete
               ? 'Both attendance times are already recorded.'
+              : registrationNeeded ? 'An approved attendance credential is required to record this shift.'
               : 'Scan your workplace code or use its PIN. Both methods need a fresh location reading.'}
           </p>
-          {!complete && work.workplace && work.schedule && (
+          {!registrationNeeded && !complete && work.workplace && work.schedule && (
             <fieldset disabled={!!phase || pending || !!pendingRequestId}>
               <div className="row">
                 <button
@@ -475,6 +479,32 @@ export function Clock({
           </p>
           {location.progress && <button type="button" className="btn outline" onClick={location.cancel}>Cancel location</button>}
           {!complete && <LocationHelp />}
+          {credentialException && (
+            <div className="verification-recovery" role="status">
+              <h3>Your attendance device could not be verified.</h3>
+              <p>
+                Try again with your previously approved authenticator. If it is lost, damaged or
+                unavailable, contact your employer to register a replacement.
+              </p>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn outline"
+                  onClick={() => {
+                    if (method === 'pin' && pin) void submit(pin)
+                    else {
+                      setCredentialException(false)
+                      setError('')
+                      setScanning(true)
+                    }
+                  }}
+                >
+                  Retry verification
+                </button>
+                <a className="text-link" href="#attendance-registration">Registration and replacement</a>
+              </div>
+            </div>
+          )}
           {phase && <Loading message="Verifying your attendance…" />}
           {(error || (pendingRequestId && !phase)) && (
             <div role="alert" className="error">
@@ -513,6 +543,7 @@ export function Clock({
           History and corrections →
         </Link>
       </div>
+      {!registrationNeeded && securityPanel}
     </>
   )
 }
